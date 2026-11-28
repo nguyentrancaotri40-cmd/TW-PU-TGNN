@@ -1,3 +1,10 @@
+# =====================================================================
+# FILE: scripts/run_benchmark.py
+# TRẠNG THÁI: ĐÃ SỬA
+#  - RESULT_COLUMNS: + nndf_prior_pooled, nndf_prior_unlabeled_raw, calib_T_best, calib_T_raw_best, calib_T_floor_hits
+#  - finalize_row: đọc calib_T* từ details.fit.history và prior_* từ details.info
+#  (HEADER CSV ĐỔI: dùng file kết quả mới, xóa results/smoke cũ)
+# =====================================================================
 #!/usr/bin/env python
 """Benchmark runner with auto-resume.
 
@@ -53,9 +60,12 @@ RESULT_COLUMNS: list[str] = [
     "prior_override", "in_dim", "n_params", "best_epoch", "epochs_run",
     "val_pr_auc", "val_roc_auc", "test_pr_auc", "test_roc_auc", "test_recall_at_fpr",
     "test_recall_at_valthr", "test_fpr_at_valthr", "test_efl", "test_efl_ratio",
-    "lam", "nndf_prior", "nndf_prior_estimated", "diag_true_fraud_rate_in_U",
-    "nndf_clamped_best", "nndf_clamped_mean", "nndf_neg_risk_raw_best", "nndf_pos_risk_best", 
+    "lam", "nndf_prior", "nndf_prior_estimated", "nndf_prior_pooled", "nndf_prior_unlabeled_raw",
+    "diag_true_fraud_rate_in_U",
+    "nndf_clamped_best", "nndf_clamped_mean", "nndf_neg_risk_raw_best", "nndf_pos_risk_best",
     "nndf_prior_used_mean", "nndf_u_kept_frac_mean", "nndf_pu_loss_mean", "n_empty_batches_total",
+    "nndf_negative_risk_rate", "nndf_ascent_rate", "nndf_zero_pu_rate",
+    "calib_T_best", "calib_T_raw_best", "calib_T_floor_hits",
     "train_seconds", "wall_seconds", "peak_vram_alloc_mb", "prereg_status", "cfg_hash", "meta_sha",
     "finished_utc", "error",
 ]
@@ -119,7 +129,7 @@ def build_plan(bench: Mapping[str, Any]) -> list[RunSpec]:
             for vname, override in variant_map.items():
                 if not isinstance(override, Mapping):
                     raise ValueError(f"group '{gname}': variant '{vname}' must be a mapping.")
-                    
+
         prior_map = g.get("priors_by_delay")
         for delay in g.get("delays", default_delays):
             priors: list[float | None] = [None] if prior_map is None else list(prior_map.get(delay, []))
@@ -127,7 +137,7 @@ def build_plan(bench: Mapping[str, Any]) -> list[RunSpec]:
                 for prior in priors:
                     if prior is not None and (loss != "tw_nndf" or oracle):
                         raise ValueError(f"group '{gname}': priors_by_delay only makes sense for tw_nndf")
-                    
+
                     for var in variants:
                         for seed in seeds:
                             spec = RunSpec(group=gname, delay=delay, loss=loss, oracle=oracle,
@@ -155,7 +165,7 @@ def resolve_cfg(base_cfg: Mapping[str, Any], bench: Mapping[str, Any], spec: Run
         if lam is not None:
             d["lam"] = float(lam)
         loss_cfg["delay_ipw"] = d
-        
+
     if spec.variant is not None:
         try:
             override = bench["groups"][spec.group]["variants"][spec.variant]
@@ -170,7 +180,7 @@ def resolve_cfg(base_cfg: Mapping[str, Any], bench: Mapping[str, Any], spec: Run
         tw_cfg = dict(loss_cfg.get("tw_nndf") or {})
         tw_cfg.update(dict(override))
         loss_cfg["tw_nndf"] = tw_cfg
-        
+
     return cfg
 
 
@@ -263,6 +273,8 @@ def finalize_row(spec: RunSpec, res: Mapping[str, Any], *, wall: float, cfg_hash
     row.update(run_id=spec.run_id, status="ok", group=spec.group, prior_override=spec.prior, wall_seconds=wall,
                cfg_hash=cfg_hash, meta_sha=meta_sha, finished_utc=_now_utc(), error="",
                lam=info.get("lam"), nndf_prior=info.get("prior"), nndf_prior_estimated=info.get("prior_estimated"),
+               nndf_prior_pooled=info.get("prior_pooled"),
+               nndf_prior_unlabeled_raw=info.get("prior_unlabeled_raw"),
                diag_true_fraud_rate_in_U=info.get("diag_true_fraud_rate_in_U"))
     if hist and "nndf_clamped_rate" in hist[0]:
         h = _best_history_row(hist, int(row["best_epoch"]))
@@ -280,6 +292,16 @@ def finalize_row(spec: RunSpec, res: Mapping[str, Any], *, wall: float, cfg_hash
         row["nndf_pu_loss_mean"] = (
             sum(float(x.get("nndf_pu_loss", 0.0)) for x in hist) / len(hist)
         )
+
+        for key in ("nndf_negative_risk_rate", "nndf_ascent_rate", "nndf_zero_pu_rate"):
+            row[key] = h.get(key)
+
+        # Temperature diagnostics (hybrid + calibration only; empty for pu_only / calibration off).
+        # calib_T at epoch e is the T fitted at the END of epoch e (used from epoch e + 1 on).
+        row["calib_T_best"] = h.get("calib_T")
+        row["calib_T_raw_best"] = h.get("calib_T_raw")
+        row["calib_T_floor_hits"] = hist[-1].get("calib_floor_hits")
+
     return row
 
 

@@ -2,13 +2,14 @@
 
 Schema
 ------
-Node types : ``transaction`` plus entity types ``card`` / ``device``
-             (the email domain is a TRANSACTION FEATURE block, not a node type: see A5).
+Node types : ``transaction``, ``card``, ``email``, ``device``, ``addr``.
 Edge types : ``(transaction, uses_<e>, <e>)`` and the reverse
-             ``(<e>, rev_uses_<e>, transaction)``; both carry ``timestamp``
-             (= ``TransactionDT`` of the transaction endpoint). The reverse
-             edges are what lets a seed transaction reach its entities when
-             PyG samples along incoming edges.
+             ``(<e>, rev_uses_<e>, transaction)`` for each entity type
+             ``card``, ``email``, ``device``, and ``addr``. Both directions carry
+             ``timestamp`` (= ``TransactionDT`` of the transaction endpoint).
+             The email domain may additionally be encoded as transaction features
+             through ``EmailFeatureBlock``. This feature block does NOT replace the
+             email entity node or its graph relations.
 
 Phase graphs (cumulative, physically cut)
 -----------------------------------------
@@ -42,9 +43,10 @@ A4. Numeric NaN are imputed with TRAIN medians and z-scored with TRAIN
     statistics; categories come from the train period (unseen -> ``__other__``).
 A5. Numeric columns whose TRAIN missing ratio exceeds ``features.max_missing_ratio`` are dropped
     before any statistic is computed (validation/test never decide which columns survive).
-    The email domain is encoded as transaction features (``EmailFeatureBlock``): train
-    frequency + one-hot of the top-k TRAIN domains + other + missing. ``train_freq`` is a static
-    statistic of the train period (no label, no val/test information), like the z-score mean/std.
+    The email domain is represented in TWO complementary ways:
+    (1) an email entity node with transaction-email bidirectional edges;
+    (2) optional transaction features from ``EmailFeatureBlock``.
+    Email feature statistics are fitted on TRAIN only.
 """
 from __future__ import annotations
 
@@ -146,6 +148,8 @@ class FeatureSpec:
 DEFAULT_ENTITIES: tuple[EntitySpec, ...] = (
     EntitySpec("card", ("card1", "card2", "card3", "card4", "card5", "card6"), ("card1",), 500),
     EntitySpec("device", ("DeviceInfo", "id_30", "id_31"), ("DeviceInfo",), 500),
+    EntitySpec("email", ("P_emaildomain",), ("P_emaildomain",), 500),
+    EntitySpec("addr", ("addr1", "addr2"), ("addr1",), 500),
 )
 
 
@@ -153,6 +157,21 @@ DEFAULT_ENTITIES: tuple[EntitySpec, ...] = (
 class GraphConfig:
     entities: tuple[EntitySpec, ...] = DEFAULT_ENTITIES
     features: FeatureSpec = field(default_factory=FeatureSpec)
+
+    def __post_init__(self) -> None:
+        """Enforce the five-node-type graph schema required by the project."""
+        names = [spec.name for spec in self.entities]
+        required = {"card", "email", "device", "addr"}
+        if len(names) != len(set(names)):
+            raise ValueError(f"Duplicate entity names in graph schema: {names}")
+        missing = required - set(names)
+        unexpected = set(names) - required
+        if missing or unexpected:
+            raise ValueError(
+                "Invalid graph entity schema. "
+                f"Missing={sorted(missing)}, unexpected={sorted(unexpected)}. "
+                "Required entity types are card, email, device, and addr."
+            )
 
     @classmethod
     def from_dict(cls, cfg: Mapping[str, Any] | None) -> "GraphConfig":
@@ -211,12 +230,15 @@ def select_columns_by_missing_ratio(
 
 
 class EmailFeatureBlock:
-    """Email domain -> numeric features of the transaction node (no email node / edges).
+    """Optional email-domain features attached to transaction nodes.
 
-    Per column in ``spec.cols``: ``[train_freq] + one-hot(top_k TRAIN domains) + is_other + is_missing``.
-    Top-k list and frequencies come from the frame given to :meth:`fit` (TRAIN) only; a domain
-    unseen in train gets ``train_freq = 0`` and ``is_other = 1``. Values are lower-cased and
-    stripped; NaN maps to ``MISSING_TOKEN`` (the sentinel is never a "top domain").
+    The graph also contains a separate ``email`` entity node type and
+    transaction-email bidirectional relations. This feature block is
+    complementary to those graph relations, not a replacement for them.
+
+    Per column in ``spec.cols``:
+    ``[train_freq] + one-hot(top_k TRAIN domains) + is_other + is_missing``.
+    Top-k domains and frequencies are fitted on TRAIN only.
     """
 
     def __init__(self, spec: EmailSpec) -> None:
@@ -522,6 +544,7 @@ class GraphBuilder:
         txn.tid = _tensor(df[ID_COL].to_numpy(dtype=np.int64))
         txn.seed_mask = _tensor(split == SPLIT_CODES[phase])
 
+        # FIX: always create entity node store + edge stores, even when this phase has no edges.
         for spec in self.config.entities:
             keys = make_entity_keys(df, spec)
             valid = keys.notna().to_numpy()
@@ -529,24 +552,52 @@ class GraphBuilder:
             if valid.any():
                 codes[valid] = self.vocab[spec.name].get_indexer(keys[valid])
             src = np.flatnonzero(codes >= 0)
-            if src.size == 0:
-                logger.warning("Entity '%s' has no edges in the %s graph; type dropped.", spec.name, phase)
-                continue
             dst = codes[src]
-            n_ent = int(dst.max()) + 1
-            uniq, first_pos = np.unique(dst, return_index=True)  # df is time-sorted: first = earliest
-            if uniq.size != n_ent:  # ids must be contiguous (assumption A3)
-                raise GraphIntegrityError(f"Entity ids of '{spec.name}' are not contiguous in the {phase} graph.")
             ts = t[src]
+            # Entity IDs are assigned globally in first-seen order.
+            # Since df is a cumulative time-sorted prefix, all entity IDs
+            # present in this phase must form the contiguous range 0..K-1.
+            n_ent = int(dst.max()) + 1 if dst.size else 0
+            if dst.size:
+                uniq, first_pos = np.unique(dst, return_index=True)
+                if uniq.size != n_ent or not np.array_equal(
+                    uniq, np.arange(n_ent, dtype=np.int64)
+                ):
+                    raise GraphIntegrityError(
+                        f"Entity ids of '{spec.name}' are not contiguous "
+                        f"in the {phase} graph."
+                    )
+                first_seen = np.full(
+                    n_ent, np.iinfo(np.int64).max, dtype=np.int64
+                )
+                np.minimum.at(first_seen, dst, ts)
+                if not np.array_equal(first_seen, ts[first_pos]):
+                    raise GraphIntegrityError(
+                        f"Entity first-seen times are inconsistent "
+                        f"for '{spec.name}' in the {phase} graph."
+                    )
+            else:
+                first_seen = np.empty(0, dtype=np.int64)
+            # Always create the entity node store, even when this phase
+            # contains no edges for the entity type.
             ent = data[spec.name]
             ent.node_id = torch.arange(n_ent, dtype=torch.long)
-            ent.time = _tensor(ts[first_pos].astype(np.int64))  # first-seen time
+            ent.time = _tensor(first_seen)
             ent.num_nodes = n_ent
-            fwd = _tensor(np.stack([src, dst]))
-            data[(TXN, f"uses_{spec.name}", spec.name)].edge_index = fwd
-            data[(TXN, f"uses_{spec.name}", spec.name)].timestamp = _tensor(ts)
-            data[(spec.name, f"rev_uses_{spec.name}", TXN)].edge_index = fwd.flip(0).contiguous()
-            data[(spec.name, f"rev_uses_{spec.name}", TXN)].timestamp = _tensor(ts)
+            # Always create both relation stores to keep the schema
+            # identical across Train, Val, and Test.
+            edge_index = (
+                _tensor(np.stack([src, dst]))
+                if src.size
+                else torch.empty((2, 0), dtype=torch.long)
+            )
+            edge_timestamp = _tensor(ts.astype(np.int64, copy=False))
+            fwd_key = (TXN, f"uses_{spec.name}", spec.name)
+            rev_key = (spec.name, f"rev_uses_{spec.name}", TXN)
+            data[fwd_key].edge_index = edge_index
+            data[fwd_key].timestamp = edge_timestamp
+            data[rev_key].edge_index = edge_index.flip(0).contiguous()
+            data[rev_key].timestamp = edge_timestamp
 
         data.phase = phase
         data.t_end = float(t_end)

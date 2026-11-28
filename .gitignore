@@ -96,4 +96,4 @@ Thumbs.db
 desktop.ini
 
 # ---------- Giữ file kết quả benchmark ở gốc (nếu có) ----------
-!benchmark_results*.csv
+!benchmark_results*.csvall_code_full.txt

@@ -1,3 +1,10 @@
+# =====================================================================
+# FILE: src/train/trainer.py
+# TRẠNG THÁI: ĐÃ SỬA
+#  - build_training_loss: ghi prior_pooled + prior_unlabeled_raw (raw <= 0 => nnPU suy biến, phải thấy được)
+#  - Trainer.fit: ghi calib_floor_hits cạnh calib_T / calib_T_raw
+#  - gộp import trùng DelayIPWLoss, sửa thụt lề _has_valid_pu_batch (logic KHÔNG đổi)
+# =====================================================================
 """Trainer: warm-up, early stopping, validation metrics, oracle switch, tw_nndf diagnostics, run_one().
 
 Protocol (frozen by construction, see docstrings):
@@ -23,7 +30,8 @@ import torch
 import torch.nn as nn
 
 from src.losses.calibration import (
-    MatureTemperatureTracker, SlidingWindowPrior, sliding_window_prior, unlabeled_prior, young_counts,
+    MatureTemperatureTracker, SlidingWindowPrior, sliding_window_prior, unlabeled_prior, unlabeled_prior_raw,
+    young_counts,
 )
 from src.losses.maturity_mask import MaturityMaskLoss
 from src.losses.tw_nndf import HybridTWnnDFLoss, TimeWindowNNDFLoss
@@ -31,9 +39,8 @@ from src.data.dataset import load_phase_datasets, read_meta, seed_labels
 from src.eval import metrics as M
 from src.graph.builder import PNU_CODES, TXN
 from src.losses import (
-    NaiveBCELoss, build_loss, compute_age_days, estimate_class_prior, lam_from_median_delay,
+    DelayIPWLoss, NaiveBCELoss, build_loss, compute_age_days, estimate_class_prior, lam_from_median_delay,
 )
-from src.losses import DelayIPWLoss
 from src.models.classifier import FraudClassifier, entity_vocab_sizes_from_meta
 from src.train.utils import (
     PREREG_STATUS, EarlyStopper, Stopwatch, get_device, make_run_id, peak_memory_mb, reset_peak_memory,
@@ -113,55 +120,87 @@ class TrainConfig:
 # Loss construction (+ prior / delay diagnostics for the log)
 # --------------------------------------------------------------------------- #
 
-def build_training_loss(cfg: TrainConfig, train_ds: Any, meta: Mapping[str, Any]) -> tuple[nn.Module, dict[str, Any]]:
-    """Return ``(loss module, info dict)``. ``info`` is stored with every run for the prior analysis.
+def build_training_loss(
+    cfg: TrainConfig,
+    train_ds: Any,
+    meta: Mapping[str, Any],
+) -> tuple[nn.Module, dict[str, Any]]:
+    """Return (loss module, info dict).
 
-    Only ``train_ds`` is given: no validation / test statistic can reach a loss through this function. The p95
-    amount, mean amount and every prior come from the TRAIN graph (train-view rows) only.
+    Only train_ds is given: no validation/test statistic can reach a loss.
+    Amount thresholds and priors are estimated from TRAIN rows only.
     """
     if cfg.oracle:
         return NaiveBCELoss(), {"loss": "naive_bce", "oracle": True}
+
     full = train_ds.data[TXN]
     label_cut = float(train_ds.data.label_cut)
     window = float(meta["config"]["delay"]["maturity_window_days"])
+
     in_u = (full.pnu == PNU_CODES["U"]) & full.in_train_view
     age_all = compute_age_days(full.time, label_cut)
-    amt_view = full.amount[full.in_train_view].float()  # TRAIN graph, train-view rows only
+    amt_view = full.amount[full.in_train_view].float()
+
     info: dict[str, Any] = {
-        "loss": cfg.loss, "oracle": False, "maturity_window_days": window,
-        "n_P": int((full.pnu == PNU_CODES["P"]).sum()), "n_N": int((full.pnu == PNU_CODES["N"]).sum()),
+        "loss": cfg.loss,
+        "oracle": False,
+        "maturity_window_days": window,
+        "n_P": int((full.pnu == PNU_CODES["P"]).sum()),
+        "n_N": int((full.pnu == PNU_CODES["N"]).sum()),
         "n_U": int(in_u.sum()),
-        # DIAGNOSTIC ONLY (reads y_true to document the prior mismatch; never passed to any loss)
-        "diag_true_fraud_rate_in_U": float(full.y_true[in_u].float().mean()) if bool(in_u.any()) else None,
+        # Diagnostic only; y_true is never passed to a loss.
+        "diag_true_fraud_rate_in_U": (
+            float(full.y_true[in_u].float().mean()) if bool(in_u.any()) else None
+        ),
     }
+
     params = dict(cfg.loss_params)
 
-    def amount_rule(aw: Mapping[str, Any]) -> tuple[float | None, float]:
-        """Window + Amount-Aware rule shared by maturity_mask and tw_nndf: ``(p95_train or None, min_age)``."""
+    def amount_rule(
+        aw: Mapping[str, Any],
+    ) -> tuple[float | None, float]:
+        """Return (p95_train or None, minimum age)."""
         if not bool(aw.get("amount_aware", False)):
             return None, 0.0
+
         q = float(aw.get("amount_quantile", 0.95))
         if not 0.0 < q < 1.0:
             raise ValueError("amount_quantile must be in (0, 1).")
         if amt_view.numel() == 0:
-            raise ValueError("No train-view rows: cannot compute the amount quantile.")
-        thr = float(torch.quantile(amt_view, q))  # TRAIN amounts only
+            raise ValueError(
+                "No train-view rows: cannot compute the amount quantile."
+            )
+
+        thr = float(torch.quantile(amt_view, q))
         mn = aw.get("amount_min_age_days")
-        min_age = window / 2.0 if mn is None else float(mn)  # default W/2 = design choice (Threats to Validity)
+        min_age = window / 2.0 if mn is None else float(mn)
+
         trusted = in_u & (full.amount >= thr) & (age_all >= min_age)
+
         info.update(
-            amount_aware=True, amount_quantile=q, amount_threshold=thr, amount_min_age_days=min_age,
+            amount_aware=True,
+            amount_quantile=q,
+            amount_threshold=thr,
+            amount_min_age_days=min_age,
             n_U_trusted=int(trusted.sum()),
-            # DIAGNOSTIC ONLY (reads y_true: share of hidden fraud among the U rows treated as negatives)
+            # Diagnostic only; y_true is never passed to a loss.
             diag_true_fraud_rate_in_trusted_U=(
-                float(full.y_true[trusted].float().mean()) if bool(trusted.any()) else None),
+                float(full.y_true[trusted].float().mean())
+                if bool(trusted.any())
+                else None
+            ),
         )
         return thr, min_age
 
     if cfg.loss == "maturity_mask":
-        thr, min_age = amount_rule({k: params.pop(k) for k in AMOUNT_KEYS if k in params})
+        thr, min_age = amount_rule(
+            {k: params.pop(k) for k in AMOUNT_KEYS if k in params}
+        )
         if thr is not None:
-            params.update(amount_threshold=thr, amount_min_age_days=min_age)
+            params.update(
+                amount_threshold=thr,
+                amount_min_age_days=min_age,
+            )
         return MaturityMaskLoss(**params), info
 
     if cfg.loss == "tw_nndf":
@@ -172,66 +211,169 @@ def build_training_loss(cfg: TrainConfig, train_ds: Any, meta: Mapping[str, Any]
         variant = str(params.pop("variant", "pu_only"))
         lambda_pu = float(params.pop("lambda_pu", 1.0))
         calib_cfg = dict(params.pop("calibration", None) or {})
-        aw = {k: params.pop(k) for k in AMOUNT_KEYS if k in params}
-        v2 = {k: params.pop(k) for k in V2_KEYS if k in params}
+
+        aw = {
+            k: params.pop(k)
+            for k in AMOUNT_KEYS
+            if k in params
+        }
+        v2 = {
+            k: params.pop(k)
+            for k in V2_KEYS
+            if k in params
+        }
 
         if prior_mode not in PRIOR_MODES:
-            raise ValueError(f"prior_mode must be one of {PRIOR_MODES}.")
-        if variant not in ("pu_only", "hybrid"):
-            raise ValueError("loss.tw_nndf.variant must be 'pu_only' or 'hybrid'.")
-        if "unlabeled_statuses" in params:
-            params["unlabeled_statuses"] = tuple(params["unlabeled_statuses"])
-
-        est = estimate_class_prior(full.y_obs, age_all, window, full.in_train_view)
-        prior_auto = float(est)
-        info.update(
-            prior_estimated=prior_auto,     
-        )
-
-        if prior_mode == "mature_mean":
-            prior_auto = prior_auto
-        elif prior_mode in ("sliding_window", "sliding_unlabeled"):
-            sw = sliding_window_prior(
-                full.y_obs, age_all, window, in_train_view=full.in_train_view,
-                span_days=span_days, n_windows=n_windows,
+            raise ValueError(
+                f"prior_mode must be one of {PRIOR_MODES}."
             )
+        if variant not in ("pu_only", "hybrid"):
+            raise ValueError(
+                "loss.tw_nndf.variant must be 'pu_only' or 'hybrid'."
+            )
+        if "unlabeled_statuses" in params:
+            params["unlabeled_statuses"] = tuple(
+                params["unlabeled_statuses"]
+            )
+
+        est = estimate_class_prior(
+            full.y_obs,
+            age_all,
+            window,
+            full.in_train_view,
+        )
+        prior_auto = float(est)
+
+        info.update(prior_estimated=prior_auto)
+
+        if prior_mode in ("sliding_window", "sliding_unlabeled"):
+            sw = sliding_window_prior(
+                full.y_obs,
+                age_all,
+                window,
+                in_train_view=full.in_train_view,
+                span_days=span_days,
+                n_windows=n_windows,
+            )
+            info.update(
+                prior_pooled=float(sw.prior),
+                prior_window_rates=list(sw.window_rates),
+                prior_window_counts=list(sw.window_counts),
+            )
+
             if prior_mode == "sliding_window":
                 prior_auto = float(sw.prior)
-                info.update(prior_window_rates=list(sw.window_rates), prior_window_counts=list(sw.window_counts))
             else:
-                if tuple(params.get("unlabeled_statuses", ("U",))) != ("U",):
-                    raise ValueError("prior_mode='sliding_unlabeled' needs unlabeled_statuses == ['U'].")
-                n_p, n_u = young_counts(full.pnu, age_all, window, full.in_train_view)
-                prior_auto = unlabeled_prior(sw.prior, n_p, n_u)
-                info.update(n_P_young=n_p, n_U_young=n_u)
-        prior = cfg.prior if cfg.prior is not None else prior_auto
-        source = "config" if cfg.prior is not None else ("estimated" if prior_mode == "mature_mean" else prior_mode)
-        info.update(prior=prior, prior_mode=prior_mode, prior_source=source, variant=variant)
-        if bool(params.get("amount_weighted", False)):
-            params["amount_ref"] = float(amt_view.mean())  # mean TRAIN amount
-            info.update(amount_weighted=True, amount_ref=params["amount_ref"])
+                if tuple(
+                    params.get("unlabeled_statuses", ("U",))
+                ) != ("U",):
+                    raise ValueError(
+                        "prior_mode='sliding_unlabeled' needs "
+                        "unlabeled_statuses == ['U']."
+                    )
 
-        if variant == "pu_only":  # V1 / V1.5 behaviour: hybrid-only keys were popped above and are ignored
-            return TimeWindowNNDFLoss(prior=prior, **params), info
+                n_p, n_u = young_counts(
+                    full.pnu,
+                    age_all,
+                    window,
+                    full.in_train_view,
+                )
+                # raw <= 0 means the pooled prior is under-estimated and the clipped prior (PRIOR_EPS)
+                # makes nnPU read every U row as a negative: it must be visible in the logs.
+                raw_u = unlabeled_prior_raw(sw.prior, n_p, n_u)
+                prior_auto = unlabeled_prior(sw.prior, n_p, n_u)
+                info.update(n_P_young=n_p, n_U_young=n_u, prior_unlabeled_raw=float(raw_u))
+
+        prior = (
+            cfg.prior
+            if cfg.prior is not None
+            else prior_auto
+        )
+        source = (
+            "config"
+            if cfg.prior is not None
+            else (
+                "estimated"
+                if prior_mode == "mature_mean"
+                else prior_mode
+            )
+        )
+
+        info.update(
+            prior=prior,
+            prior_mode=prior_mode,
+            prior_source=source,
+            variant=variant,
+        )
+
+        if bool(params.get("amount_weighted", False)):
+            params["amount_ref"] = float(amt_view.mean())
+            info.update(
+                amount_weighted=True,
+                amount_ref=params["amount_ref"],
+            )
+
+        if variant == "pu_only":
+            return TimeWindowNNDFLoss(
+                prior=prior,
+                **params,
+            ), info
 
         thr, min_age = amount_rule(aw)
-        sp = None
-        if prior_mode == "sliding_dynamic" and cfg.prior is None:  # --prior override pins a fixed pi
-            sp = SlidingWindowPrior.fit(full.y_obs, age_all, window, full.in_train_view,
-                                        span_days=span_days, shrink=shrink)
-            info.update(prior_dynamic_min=float(sp.table.min()), prior_dynamic_max=float(sp.table.max()))
-        tracker = MatureTemperatureTracker(**calib_cfg) if bool(calib_cfg.pop("enabled", True)) else None
-        info.update(lambda_pu=lambda_pu, calibration=tracker is not None)
 
-        info.update(**{f"v2_{k}": v for k, v in v2.items()})
-        return HybridTWnnDFLoss(prior=prior, lambda_pu=lambda_pu, amount_threshold=thr,
-                                amount_min_age_days=min_age, calibrator=tracker, sliding_prior=sp,
-                                **v2, **params), info
+        sp = None
+        if prior_mode == "sliding_dynamic" and cfg.prior is None:
+            sp = SlidingWindowPrior.fit(
+                full.y_obs,
+                age_all,
+                window,
+                full.in_train_view,
+                span_days=span_days,
+                shrink=shrink,
+            )
+            info.update(
+                prior_dynamic_min=float(sp.table.min()),
+                prior_dynamic_max=float(sp.table.max()),
+            )
+
+        # Pop enabled before passing the remaining calibration settings.
+        calibration_enabled = bool(calib_cfg.pop("enabled", True))
+        tracker = (
+            MatureTemperatureTracker(**calib_cfg)
+            if calibration_enabled
+            else None
+        )
+
+        info.update(
+            lambda_pu=lambda_pu,
+            calibration=tracker is not None,
+        )
+        info.update(**{
+            f"v2_{k}": v for k, v in v2.items()
+        })
+
+        # HybridTWnnDFLoss uses the project's maturity window W to collect calibration rows
+        # only where age_days >= W (mature TRAIN P/N rows).
+        return HybridTWnnDFLoss(
+            prior=prior,
+            lambda_pu=lambda_pu,
+            amount_threshold=thr,
+            amount_min_age_days=min_age,
+            maturity_window_days=window,
+            calibrator=tracker,
+            sliding_prior=sp,
+            **v2,
+            **params,
+        ), info
 
     if cfg.loss == "delay_ipw":
         lam = params.pop("lam", None)
         info["lam_defaulted"] = lam is None
-        lam = lam_from_median_delay(window / 2.0) if lam is None else float(lam)  # arbitrary default: sweep it
+        lam = (
+            lam_from_median_delay(window / 2.0)
+            if lam is None
+            else float(lam)
+        )
         info["lam"] = lam
         return DelayIPWLoss(lam=lam, **params), info
 
@@ -321,10 +463,10 @@ class Trainer:
         self.global_step = 0
         self._is_nndf = isinstance(loss_fn, TimeWindowNNDFLoss)
 
-    # ---- one epoch ---------------------------------------------------------- #
+    # ---- diagnostics helper -------------------------------------------------- #
     def _has_valid_pu_batch(
-    self, batch: Any, risks: Mapping[str, torch.Tensor] | None
-) -> bool:
+        self, batch: Any, risks: Mapping[str, torch.Tensor] | None
+    ) -> bool:
         """Whether this batch contributed a non-empty P/U objective after filtering."""
         if risks is None:
             return False
@@ -494,8 +636,10 @@ class Trainer:
                 if t_new is not None:
                     tr["calib_T"] = float(t_new)                 # shown as T= in the epoch log
                     cal = getattr(self.loss_fn, "calibrator", None)
-                    if cal is not None and cal.last_raw_temperature is not None:
-                        tr["calib_T_raw"] = float(cal.last_raw_temperature)   # pre-clamp value
+                    if cal is not None:
+                        tr["calib_floor_hits"] = float(cal.floor_hits)          # cumulative clamps up to t_min
+                        if cal.last_raw_temperature is not None:
+                            tr["calib_T_raw"] = float(cal.last_raw_temperature)  # pre-clamp value
             va, _ = self.evaluate(self.val_ds)
             improved = stopper.update(va[cfg.monitor], epoch)
             if improved:

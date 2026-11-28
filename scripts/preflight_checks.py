@@ -297,19 +297,44 @@ def part4(rep: Report, args) -> None:
         return
     pdir = Path(args.processed_dir)
     cfg = yaml.safe_load(Path(args.base).read_text(encoding="utf-8"))
-    dsets = load_phase_datasets(pdir, dict(cfg["sampler"]), phases=("val", "test"))
+    dsets = load_phase_datasets(pdir, dict(cfg["sampler"]), phases=("train", "val", "test"),)
 
-    for phase, ds in dsets.items():                        # 4a: no node / edge later than its seed
+    for phase in ("train", "val", "test"):
+        ds = dsets[phase]
+
+        # The main benchmark protocol must allow same-time neighbors.
+        if ds.strict_time:
+            rep.add(
+                "FAIL",
+                f"{phase}: strict_time=True violates the benchmark "
+                "protocol (required t_src <= t_dst).",
+            )
+            continue
+
         try:
             n = 0
+
             for batch in ds:
-                verify_batch_causality(batch, strict_time=ds.strict_time)
+                verify_batch_causality(
+                    batch,
+                    strict_time=False,
+                )
                 n += 1
+
                 if n >= args.n_batches:
                     break
-            rep.add("PASS", f"{phase}: {n} batches, no node / edge later than its seed (strict_time={ds.strict_time})")
+
+            rep.add(
+                "PASS",
+                f"{phase}: {n} batches satisfy t_src <= t_dst "
+                "(same-time neighbors allowed).",
+            )
+
         except CausalityError as exc:
-            rep.add("FAIL", f"{phase}: {exc}")
+            rep.add(
+                "FAIL",
+                f"{phase}: causal sampling violation: {exc}",
+            )
 
     va = load_phase_graph(pdir / "val.pt", validate=False)  # 4b: delete-the-future, val.pt vs test.pt
     te = load_phase_graph(pdir / "test.pt", validate=False)
@@ -350,8 +375,8 @@ def part4(rep: Report, args) -> None:
 EXPECT_COMMON = {
     ("train", "lr"): 0.001, ("train", "weight_decay"): 1e-5, ("train", "epochs"): 30, ("train", "patience"): 5,
     ("train", "warmup_epochs"): 1, ("train", "monitor"): "pr_auc", ("train", "grad_clip"): 1.0,
-    ("sampler", "batch_size"): 1024, ("sampler", "strict_time"): True, ("sampler", "temporal_strategy"): "uniform",
-    ("eval", "fpr"): 0.01, ("eval", "review_cost"): 0.0, ("model", "use_temporal"): True, ("model", "hidden_dim"): 128,
+    ("sampler", "batch_size"): 1024, ("sampler", "strict_time"): False, ("sampler", "temporal_strategy"): "uniform",
+    ("eval", "fpr"): 0.01, ("eval", "review_cost"): 0.0, ("model", "use_temporal"): False, ("model", "hidden_dim"): 128,
 }
 EXPECT_HYBRID = {
     ("loss", "tw_nndf", "variant"): "hybrid", ("loss", "tw_nndf", "mode"): "nnpu", ("loss", "tw_nndf", "lambda_pu"): 0.3,
@@ -381,7 +406,7 @@ def part5(rep: Report, args) -> None:
         else:
             rep.add("SKIP", f"{path} not found")
     for name, cfg in cfgs.items():
-        expect = dict(EXPECT_COMMON, **(EXPECT_HYBRID if name == "hybrid" else {}))
+        expect = {**EXPECT_COMMON, **(EXPECT_HYBRID if name == "hybrid" else {})}
         bad = []
         for path, want in expect.items():
             got = dig(cfg, path)
@@ -441,7 +466,7 @@ def main(argv=None) -> int:
     ap.add_argument("--processed_dir", default=None, help="e.g. data/processed/delay_high (parts 2 and 4)")
     ap.add_argument("--runs_dir", default=None, help="folder of run JSONs, e.g. results/runs (part 3)")
     ap.add_argument("--base", default="configs/base.yaml")
-    ap.add_argument("--hybrid", default="configs/base_hybrid.yaml")
+    ap.add_argument("--hybrid", default="configs/base_nnpu.yaml")
     ap.add_argument("--benchmark", default="configs/benchmark.yaml")
     ap.add_argument("--priors", type=float, nargs="+", default=[0.0338, 0.0139],
                     help="dummy-data priors: 0.0338 = V1 estimate, 0.0139 = true rate in U (delay_high)")

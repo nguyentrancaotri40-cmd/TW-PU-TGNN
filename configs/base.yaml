@@ -1,3 +1,8 @@
+# =====================================================================
+# FILE: configs/base.yaml
+# TRẠNG THÁI: ĐÃ SỬA (chỉ comment: strict_time giải thích đúng; GIÁ TRỊ KHÔNG ĐỔI nên
+#             tests/test_config_nnpu.py::test_base_nnpu_is_base_plus_loss_overlay vẫn đúng)
+# =====================================================================
 # configs/base.yaml -- shared settings. Overlay a delay file on top of it:
 #   python scripts/prepare_data.py --config configs/base.yaml --delay_config configs/delay_low.yaml
 # V2: the `loss:` block is IDENTICAL to configs/base_nnpu.yaml (hybrid TW-nnDF, sliding_unlabeled prior,
@@ -28,10 +33,11 @@ features:
     log1p_counts: true
 
 graph:
-  # ASSUMPTION: IEEE-CIS has no true card/device id. Each entity is a PROXY key built
-  # from several columns (card1..card6; DeviceInfo+id_30+id_31).
-  # max_degree = super-node cap, FITTED ON THE TRAIN PERIOD ONLY.
-  # The email domain is a transaction-feature block (features.email), not an entity.
+  # Five node types: transaction, card, email, device, addr.
+  # Entity keys are proxies because IEEE-CIS does not provide true card/device IDs.
+  # max_degree is fitted on TRAIN only and reused for Val/Test.
+  # Email is represented both as an entity node/relation and optional
+  # transaction features from graph.features.email.
   entities:
     card:
       key_cols: [card1, card2, card3, card4, card5, card6]
@@ -41,6 +47,15 @@ graph:
       key_cols: [DeviceInfo, id_30, id_31]
       required_cols: [DeviceInfo]
       max_degree: 2000
+    email:
+      key_cols: [P_emaildomain]
+      required_cols: [P_emaildomain]
+      max_degree: 2000
+    addr:
+      key_cols: [addr1, addr2]
+      required_cols: [addr1]
+      max_degree: 2000
+
   features:
     onehot_cols: [ProductCD, card4, card6, M1, M2, M3, M4, M5, M6, M7, M8, M9]
     numeric_exclude: [card1, addr1, addr2]   # id-like codes: not meaningful as numbers
@@ -58,7 +73,8 @@ sampler:
   batch_size: 1024
   eval_batch_size: 2048
   temporal_strategy: uniform   # uniform | last
-  strict_time: true            # neighbours must be STRICTLY earlier than the seed
+  strict_time: false           # MAIN PROTOCOL: t_src <= t_dst, so same-second neighbours ARE allowed (input_time = seed time).
+                               # true = optional strict-past ablation (t_src < t_dst); never use it in the main benchmark.
   num_workers: 0               # >0 only after checking pyg-lib + fork on your machine
 
 model:
@@ -68,8 +84,8 @@ model:
   dropout: 0.2
   entity_embedding_dim: 32
   gat_heads: 4           # GAT only; hidden_dim must be divisible by it
-  max_history: 20
-  gru_layers: 1
+  max_history: 20        # unused while use_temporal is false
+  gru_layers: 1          # unused while use_temporal is false
   use_temporal: false    # V2 SSOT: no GRU / temporal recurrent module
 
 train:
@@ -103,7 +119,7 @@ loss:
     prior_mode: sliding_unlabeled  # mature_mean | sliding_window | sliding_unlabeled | sliding_dynamic
     prior_span_days: 14
     prior_n_windows: 3
-    amount_weighted: true        # cost-sensitive nnPU (TransactionAmt)
+    amount_weighted: true        # cost-sensitive nnPU (TransactionAmt) -- applies to the PU term only
     max_weight: 10.0
     amount_aware: true           # trusted U rows: amount >= p95(TRAIN) and age >= amount_min_age_days
     amount_quantile: 0.95

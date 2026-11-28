@@ -3,25 +3,25 @@
 Two classes
 -----------
 ``TimeWindowNNDFLoss`` (variant ``pu_only``): the V1 / V1.5 PU risk of P versus U only; N rows are NOT used.
-``HybridTWnnDFLoss`` (variant ``hybrid``, the specification of the project brief)::
+``HybridTWnnDFLoss`` (variant ``hybrid``, the specification of the project brief):
 
-    loss = BCE(P=1, N=0, trusted-U=0)  +  lambda_pu * PU_risk(P vs U_remaining)
+    loss = BCE(P=1, N=0, trusted-U=0) + lambda_pu * PU_risk(P vs U_remaining)
 
-* BCE region ("mature"): P rows, N rows, and (amount-aware masking) U rows with ``amount >= p95_train`` and
-  ``age >= amount_min_age_days`` (``maturity_mask.trusted_negative_mask``). Trusted rows leave U.
+* BCE region ("mature"): P rows, N rows, and (amount-aware masking) U rows with
+  ``amount >= p95_train`` and ``age >= amount_min_age_days`` (trusted_negative_mask).
 * PU region: P versus the remaining U. P appears in BOTH terms (design choice, KHÔNG CHẮC).
-* Cost-sensitive: ``amount_weighted=True`` multiplies every P / U row's loss by ``min(amount / amount_ref, max_weight)``
-  inside the same means, with the same prior. The identity behind it needs the hidden positives in U to share P's
-  amount distribution (SCAR); the amount-dependent delay of the benchmark violates it (threat to validity).
-* Prior: a fixed ``prior`` (scalar from the trainer), or, if ``sliding_prior`` is given, the batch prior
-  ``mean(sliding_prior.query(age_days[remaining U rows]))``: a per-batch scalar computed from TRAIN-only tables.
-* Calibration: the PU term sees ``logits / T`` with ``T`` from ``MatureTemperatureTracker`` (fitted on the
-  maturity-masked TRAIN rows with ``y_obs``, never on validation). The BCE term sees the raw logits.
+* Cost-sensitive: ``amount_weighted=True`` multiplies every P / U row's loss by
+  ``min(amount / amount_ref, max_weight)`` inside the same means, with the same prior.
+* Prior: a fixed ``prior`` (scalar from the trainer), or, if ``sliding_prior`` is given,
+  the batch prior ``mean(sliding_prior.query(age_days[remaining U rows]))``.
+* Calibration: the PU term sees ``logits / T`` with ``T`` from ``MatureTemperatureTracker``.
+  Calibration collection is restricted to mature TRAIN P/N rows with ``age_days >= W``.
+  Trusted-U rows are never calibration negatives.
 * Only ``y_obs``, ``pnu``, ``age_days`` and ``amount`` are read; ``y_true`` is never an input.
 
-PU modes: ``clamp`` = ``pos + max(0, neg_raw)``; ``nnpu`` = Kiryo et al. 2017 style: ``neg_raw >= -beta`` ->
-``pos + neg_raw``, else ``-gamma * neg_raw`` (Algorithm 1 as recalled, KHÔNG CHẮC, CẦN VERIFY).
+PU modes: ``clamp`` = ``pos + max(0, neg_raw)``; ``nnpu`` = Kiryo et al. 2017 style.
 """
+
 from __future__ import annotations
 
 from typing import Any, Literal, Protocol, Sequence
@@ -52,13 +52,19 @@ def estimate_class_prior(
     in_train_view: Tensor | None = None,
     eps: float = 1e-4,
 ) -> float:
-    """Positive prior = fraction of observed positives among MATURE train-view rows (observed labels only)."""
+    """Positive prior = fraction of observed positives among MATURE train-view rows."""
     y = y_obs.reshape(-1).float()
     age = age_days.reshape(-1)
-    view = torch.ones_like(y, dtype=torch.bool) if in_train_view is None else in_train_view.reshape(-1).bool()
+    view = (
+        torch.ones_like(y, dtype=torch.bool)
+        if in_train_view is None
+        else in_train_view.reshape(-1).bool()
+    )
     mature = view & (age >= window_days)
+
     if int(mature.sum()) == 0:
         raise ValueError("No mature rows: cannot estimate the class prior.")
+
     return float(min(max(float(y[mature].mean()), eps), 1.0 - eps))
 
 
@@ -70,9 +76,9 @@ class TimeWindowNNDFLoss(nn.Module):
         unlabeled_statuses: statuses forming U, a non-empty subset of ``("U", "N")``.
         mode: ``"clamp"`` or ``"nnpu"``.
         beta / gamma: ``nnpu`` only; tolerance >= 0 and ascent discount in (0, 1].
-        amount_weighted / amount_ref / max_weight: cost-sensitive weights ``min(amount / amount_ref, max_weight)``.
-    After every ``forward`` the detached components are in ``self.last_risks`` (``pos_risk``, ``neg_risk_raw``,
-    ``neg_risk``, ``clamped``, ``ascent``). ``clamped`` = (neg_raw < 0) in both modes.
+        amount_weighted / amount_ref / max_weight: cost-sensitive weights.
+
+    After every ``forward`` the detached components are in ``self.last_risks``.
     """
 
     def __init__(
@@ -87,11 +93,16 @@ class TimeWindowNNDFLoss(nn.Module):
         max_weight: float = 10.0,
     ) -> None:
         super().__init__()
+
         if not 0.0 < prior < 1.0:
             raise ValueError("prior must be in (0, 1).")
+
         statuses = tuple(unlabeled_statuses)
         if not statuses or any(s not in ("U", "N") for s in statuses):
-            raise ValueError("unlabeled_statuses must be a non-empty subset of ('U', 'N').")
+            raise ValueError(
+                "unlabeled_statuses must be a non-empty subset of ('U', 'N')."
+            )
+
         if mode not in ("clamp", "nnpu"):
             raise ValueError("mode must be 'clamp' or 'nnpu'.")
         if beta < 0.0:
@@ -102,6 +113,7 @@ class TimeWindowNNDFLoss(nn.Module):
             raise ValueError("amount_weighted=True needs amount_ref > 0.")
         if max_weight <= 0:
             raise ValueError("max_weight must be > 0.")
+
         self.prior = float(prior)
         self.unlabeled_statuses = statuses
         self.mode = mode
@@ -110,9 +122,16 @@ class TimeWindowNNDFLoss(nn.Module):
         self.amount_weighted = bool(amount_weighted)
         self.amount_ref = None if amount_ref is None else float(amount_ref)
         self.max_weight = float(max_weight)
+
         self.register_buffer(
-            "_unlabeled_codes", torch.tensor([PNU_CODES[s] for s in statuses], dtype=torch.long), persistent=False
+            "_unlabeled_codes",
+            torch.tensor(
+                [PNU_CODES[s] for s in statuses],
+                dtype=torch.long,
+            ),
+            persistent=False,
         )
+
         self.last_risks: dict[str, Tensor] | None = None
 
     @property
@@ -120,12 +139,20 @@ class TimeWindowNNDFLoss(nn.Module):
         """The trainer hands ``amount`` only to losses that declare they need it."""
         return self.amount_weighted
 
-    def _row_weights(self, amount: Tensor | None, n: int, like: Tensor) -> Tensor:
+    def _row_weights(
+        self,
+        amount: Tensor | None,
+        n: int,
+        like: Tensor,
+    ) -> Tensor:
         if amount is None:
             raise ValueError("amount_weighted=True needs the `amount` argument.")
+
         a = amount.reshape(-1).to(device=like.device, dtype=like.dtype)
+
         if a.numel() != n:
             raise ValueError("amount must have the same length as preds.")
+
         return (a / self.amount_ref).clamp(min=0.0, max=self.max_weight)
 
     def risks(
@@ -137,36 +164,65 @@ class TimeWindowNNDFLoss(nn.Module):
         amount: Tensor | None = None,
         prior: Tensor | float | None = None,
     ) -> dict[str, Tensor] | None:
-        """Risk components, or ``None`` if P or U is empty. ``prior`` overrides ``self.prior`` for this call."""
-        preds, _, pnu, view = prepare_inputs(preds, y_obs, pnu_status, in_train_view)
+        """Risk components, or None if P or U is empty."""
+        preds, _, pnu, view = prepare_inputs(
+            preds,
+            y_obs,
+            pnu_status,
+            in_train_view,
+        )
+
         pos = view & (pnu == PNU_P)
-        unl = view & torch.isin(pnu, self._unlabeled_codes.to(pnu.device))
+        unl = view & torch.isin(
+            pnu,
+            self._unlabeled_codes.to(pnu.device),
+        )
+
         if not bool(pos.any()) or not bool(unl.any()):
             return None
+
         if self.amount_weighted:
             w = self._row_weights(amount, preds.numel(), preds)
             wp, wu = w[pos], w[unl]
         else:
-            wp = wu = torch.ones((), dtype=preds.dtype, device=preds.device)
+            wp = wu = torch.ones(
+                (),
+                dtype=preds.dtype,
+                device=preds.device,
+            )
+
         pi = self.prior if prior is None else prior
-        pos_as_pos = (wp * F.softplus(-preds[pos])).mean()  # l(f, +1) on P
-        pos_as_neg = (wp * F.softplus(preds[pos])).mean()  # l(f, -1) on P
-        unl_as_neg = (wu * F.softplus(preds[unl])).mean()  # l(f, -1) on U
-        neg_raw = unl_as_neg - pi * pos_as_neg  # estimates (1 - pi) * E_N[l(f, -1)], should be >= 0
+
+        pos_as_pos = (wp * F.softplus(-preds[pos])).mean()
+        pos_as_neg = (wp * F.softplus(preds[pos])).mean()
+        unl_as_neg = (wu * F.softplus(preds[unl])).mean()
+
+        neg_raw = unl_as_neg - pi * pos_as_neg
+
         return {
             "pos_risk": pi * pos_as_pos,
             "neg_risk_raw": neg_raw,
-            "neg_risk": torch.clamp(neg_raw, min=0.0),  # logging / clamp mode only
+            "neg_risk": torch.clamp(neg_raw, min=0.0),
             "clamped": (neg_raw < 0).to(preds.dtype),
         }
 
-    def _pu_loss(self, parts: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
-        """``(PU loss, ascent flag)`` from the risk components."""
+    def _pu_loss(
+        self,
+        parts: dict[str, Tensor],
+    ) -> tuple[Tensor, Tensor]:
+        """Return (PU loss, ascent flag) from risk components."""
         raw = parts["neg_risk_raw"]
+
         if self.mode == "clamp":
             return parts["pos_risk"] + parts["neg_risk"], torch.zeros_like(raw)
+
         use_ascent = raw < -self.beta
-        loss = torch.where(use_ascent, -self.gamma * raw, parts["pos_risk"] + raw)
+        loss = torch.where(
+            use_ascent,
+            -self.gamma * raw,
+            parts["pos_risk"] + raw,
+        )
+
         return loss, use_ascent.to(raw.dtype)
 
     def forward(
@@ -179,13 +235,23 @@ class TimeWindowNNDFLoss(nn.Module):
         in_train_view: Tensor | None = None,
         amount: Tensor | None = None,
     ) -> Tensor:
-        parts = self.risks(preds, y_obs, pnu_status, in_train_view, amount)
+        parts = self.risks(
+            preds,
+            y_obs,
+            pnu_status,
+            in_train_view,
+            amount,
+        )
+
         if parts is None:
             self.last_risks = None
             return zero_loss(preds.reshape(-1))
+
         loss, ascent = self._pu_loss(parts)
+
         self.last_risks = {k: v.detach() for k, v in parts.items()}
         self.last_risks["ascent"] = ascent.detach()
+
         return loss
 
 
@@ -195,9 +261,12 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
     V2 additions:
       - bce_pos_weight: positive-class weight in the BCE term only.
       - u_conf_filter: retain only confident U rows in the PU term.
-      - u_conf_hi / u_conf_lo: confidence thresholds; 0 < lo < hi < 1.
+      - u_conf_hi / u_conf_lo: confidence thresholds.
 
-    Defaults preserve the V1.5 loss behavior.
+    Calibration collection:
+      - Only mature P and observed N rows are collected.
+      - Maturity is defined strictly by age_days >= maturity_window_days.
+      - Trusted-U rows are excluded from calibration, even when used as BCE negatives.
     """
 
     def __init__(
@@ -214,6 +283,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         lambda_pu: float = 1.0,
         amount_threshold: float | None = None,
         amount_min_age_days: float = 0.0,
+        maturity_window_days: float | None = None,
         calibrator: Any | None = None,
         sliding_prior: AgePrior | None = None,
         bce_pos_weight: float = 1.0,
@@ -227,8 +297,14 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             )
 
         super().__init__(
-            prior, unlabeled_statuses, mode, beta, gamma,
-            amount_weighted, amount_ref, max_weight,
+            prior,
+            unlabeled_statuses,
+            mode,
+            beta,
+            gamma,
+            amount_weighted,
+            amount_ref,
+            max_weight,
         )
 
         if lambda_pu < 0:
@@ -237,16 +313,29 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             raise ValueError("amount_threshold must be > 0.")
         if amount_min_age_days < 0:
             raise ValueError("amount_min_age_days must be >= 0.")
+        if maturity_window_days is not None and maturity_window_days < 0:
+            raise ValueError("maturity_window_days must be >= 0.")
         if bce_pos_weight <= 0:
             raise ValueError("bce_pos_weight must be > 0.")
         if not 0.0 < u_conf_lo < u_conf_hi < 1.0:
             raise ValueError("need 0 < u_conf_lo < u_conf_hi < 1.")
+
+        if calibrator is not None and maturity_window_days is None:
+            raise ValueError(
+                "calibrator requires maturity_window_days=W. "
+                "Pass the project's maturity window from the trainer."
+            )
 
         self.lambda_pu = float(lambda_pu)
         self.amount_threshold = (
             None if amount_threshold is None else float(amount_threshold)
         )
         self.amount_min_age_days = float(amount_min_age_days)
+        self.maturity_window_days = (
+            None
+            if maturity_window_days is None
+            else float(maturity_window_days)
+        )
         self.calibrator = calibrator
         self.sliding_prior = sliding_prior
 
@@ -283,24 +372,49 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         amount: Tensor | None = None,
     ) -> Tensor:
         preds, _, pnu, view = prepare_inputs(
-            preds, y_obs, pnu_status, in_train_view
+            preds,
+            y_obs,
+            pnu_status,
+            in_train_view,
         )
-        amt = None if amount is None else amount.reshape(-1).to(preds.device)
 
-        # ---- trusted negatives ------------------------------------------------
+        amt = (
+            None
+            if amount is None
+            else amount.reshape(-1).to(preds.device)
+        )
+
+        age = (
+            None
+            if age_days is None
+            else age_days.reshape(-1).to(
+                device=preds.device,
+                dtype=preds.dtype,
+            )
+        )
+
+        # ---- trusted negatives ---------------------------------------------
         trusted = torch.zeros_like(view)
+
         if self.amount_threshold is not None:
             if amt is None:
-                raise ValueError("amount_threshold is set: `amount` is required.")
+                raise ValueError(
+                    "amount_threshold is set: `amount` is required."
+                )
+
             trusted = view & trusted_negative_mask(
-                pnu, amt, age_days,
+                pnu,
+                amt,
+                age,
                 self.amount_threshold,
                 self.amount_min_age_days,
             )
 
-        # ---- BCE: P=1, N=0, trusted-U=0 --------------------------------------
+        # ---- BCE: P=1, N=0, trusted-U=0 -----------------------------------
         is_pos = view & (pnu == PNU_P)
-        keep_bce = is_pos | (view & (pnu == PNU_N)) | trusted
+        is_observed_n = view & (pnu == PNU_N)
+
+        keep_bce = is_pos | is_observed_n | trusted
 
         if bool(keep_bce.any()):
             bce = self._bce(
@@ -310,18 +424,44 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         else:
             bce = zero_loss(preds)
 
-        if (
-            self.calibrator is not None
-            and bool(keep_bce.any())
-            and self.training
-            and torch.is_grad_enabled()
-        ):
-            self.calibrator.collect(
-                preds[keep_bce].detach(),
-                is_pos[keep_bce],
-            )
+        # ---- Calibration T: mature TRAIN P/N only --------------------------
+        #
+        # Do not reuse keep_bce here:
+        # keep_bce includes trusted-U rows, which are pseudo-negatives for BCE
+        # and must never become calibration negatives.
+        #
+        # Calibration maturity is governed by W, not amount_min_age_days.
+        if self.calibrator is not None:
+            if age is None:
+                raise ValueError(
+                    "Calibration requires `age_days` to enforce age_days >= W."
+                )
 
-        # ---- PU: P versus remaining U, optionally calibrated -----------------
+            if self.maturity_window_days is None:
+                raise ValueError(
+                    "Calibration requires `maturity_window_days=W`."
+                )
+
+            mature = view & (age >= self.maturity_window_days)
+
+            # Only explicitly observed P/N labels are calibration targets.
+            # PNU_U is intentionally excluded, including trusted-U.
+            calibration_keep = mature & (is_pos | is_observed_n)
+
+            if (
+                bool(calibration_keep.any())
+                and self.training
+                and torch.is_grad_enabled()
+            ):
+                calibration_logits = preds[calibration_keep].detach()
+                calibration_targets = is_pos[calibration_keep].detach()
+
+                self.calibrator.collect(
+                    calibration_logits,
+                    calibration_targets,
+                )
+
+        # ---- PU: P versus remaining U, optionally calibrated ---------------
         z = (
             preds
             if self.calibrator is None
@@ -334,6 +474,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             torch.full_like(pnu, PNU_N),
             pnu,
         )
+
         view_pu = view
 
         u_raw = view & (pnu == PNU_U)
@@ -347,6 +488,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
                 (confidence > self.u_conf_hi)
                 | (confidence < self.u_conf_lo)
             )
+
             u_kept = u_remaining & confident
 
             # Mask only U rows in the grey zone. P rows remain in PU.
@@ -354,20 +496,25 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
 
         n_u_remaining = u_remaining.sum().to(preds.dtype)
         n_u_kept = u_kept.sum().to(preds.dtype)
+
         kept_frac = torch.where(
             n_u_remaining > 0,
             n_u_kept / n_u_remaining.clamp_min(1.0),
             preds.new_zeros(()),
         )
 
-        # ---- Sliding prior on the actual U rows entering this PU batch -------
+        # ---- Sliding prior on the actual U rows entering this PU batch -----
         pi: Tensor | None = None
+
         if self.sliding_prior is not None:
-            if age_days is None:
-                raise ValueError("sliding_prior is set: `age_days` is required.")
+            if age is None:
+                raise ValueError(
+                    "sliding_prior is set: `age_days` is required."
+                )
 
             if bool(u_kept.any()):
-                age_u = age_days.reshape(-1).to(preds.device)[u_kept]
+                age_u = age[u_kept]
+
                 pi = (
                     self.sliding_prior.query(age_u)
                     .to(preds.dtype)
@@ -376,7 +523,12 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
                 )
 
         parts = self.risks(
-            z, y_obs, pnu_pu, view_pu, amt, prior=pi
+            z,
+            y_obs,
+            pnu_pu,
+            view_pu,
+            amt,
+            prior=pi,
         )
 
         # Connected zero is essential when confidence filtering removes all U
@@ -384,6 +536,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         if parts is None:
             pu = zero_loss(preds)
             zero = preds.new_zeros(())
+
             risks = {
                 "pos_risk": zero,
                 "neg_risk_raw": zero,
@@ -391,15 +544,20 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
                 "clamped": zero,
                 "ascent": zero,
                 "prior_used": (
-                    preds.new_tensor(self.prior) if pi is None else pi
+                    preds.new_tensor(self.prior)
+                    if pi is None
+                    else pi
                 ).detach(),
             }
         else:
             pu, ascent = self._pu_loss(parts)
+
             risks = {k: v.detach() for k, v in parts.items()}
             risks["ascent"] = ascent.detach()
             risks["prior_used"] = (
-                preds.new_tensor(self.prior) if pi is None else pi
+                preds.new_tensor(self.prior)
+                if pi is None
+                else pi
             ).detach()
 
         risks.update({
@@ -410,6 +568,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             "u_kept_count": n_u_kept.detach(),
             "u_kept_frac": kept_frac.detach(),
         })
+
         self.last_risks = risks
 
         return bce + self.lambda_pu * pu
@@ -432,7 +591,21 @@ def tw_nndf_loss(
     amount_ref: float | None = None,
     max_weight: float = 10.0,
 ) -> Tensor:
-    """Functional form of :class:`TimeWindowNNDFLoss` (pu_only)."""
+    """Functional form of TimeWindowNNDFLoss (pu_only)."""
     return TimeWindowNNDFLoss(
-        prior, unlabeled_statuses, mode, beta, gamma, amount_weighted, amount_ref, max_weight
-    )(preds, y_obs, pnu_status, age_days=age_days, in_train_view=in_train_view, amount=amount)
+        prior,
+        unlabeled_statuses,
+        mode,
+        beta,
+        gamma,
+        amount_weighted,
+        amount_ref,
+        max_weight,
+    )(
+        preds,
+        y_obs,
+        pnu_status,
+        age_days=age_days,
+        in_train_view=in_train_view,
+        amount=amount,
+    )

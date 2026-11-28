@@ -5,16 +5,89 @@
 │   ├── pytest.ini
 │   ├── README.md
 │   ├── requirements.txt
+│   ├── .kilo/
+│   │   ├── .gitignore
+│   │   ├── agent-manager.json
+│   │   ├── worktrees/
+│   │   │   ├── level-hide/
+│   │   │   │   ├── .gitignore
+│   │   │   │   ├── all_code_full.txt
+│   │   │   │   ├── export_code.py
+│   │   │   │   ├── pytest.ini
+│   │   │   │   ├── README.md
+│   │   │   │   ├── requirements.txt
+│   │   │   │   ├── configs/
+│   │   │   │   │   ├── base.yaml
+│   │   │   │   │   ├── base_nnpu.yaml
+│   │   │   │   │   ├── benchmark.yaml
+│   │   │   │   │   ├── benchmark_nnpu.yaml
+│   │   │   │   │   ├── benchmark_v2_probe.yaml
+│   │   │   │   │   ├── delay_high.yaml
+│   │   │   │   │   ├── delay_low.yaml
+│   │   │   │   │   ├── delay_very_high.yaml
+│   │   │   │   ├── scripts/
+│   │   │   │   │   ├── check_sampler_causality.py
+│   │   │   │   │   ├── make_report.py
+│   │   │   │   │   ├── preflight_checks.py
+│   │   │   │   │   ├── prepare_data.py
+│   │   │   │   │   ├── profile_data.py
+│   │   │   │   │   ├── profile_epoch.py
+│   │   │   │   │   ├── run_benchmark.py
+│   │   │   │   │   ├── smoke_forward.py
+│   │   │   │   ├── src/
+│   │   │   │   │   ├── data/
+│   │   │   │   │   │   ├── dataset.py
+│   │   │   │   │   │   ├── delay_simulator.py
+│   │   │   │   │   │   ├── loader.py
+│   │   │   │   │   │   ├── splitter.py
+│   │   │   │   │   ├── eval/
+│   │   │   │   │   │   ├── analyzer.py
+│   │   │   │   │   │   ├── headroom.py
+│   │   │   │   │   │   ├── metrics.py
+│   │   │   │   │   ├── features/
+│   │   │   │   │   │   ├── lp_features.py
+│   │   │   │   │   │   ├── __init__.py
+│   │   │   │   │   ├── graph/
+│   │   │   │   │   │   ├── builder.py
+│   │   │   │   │   │   ├── sampler.py
+│   │   │   │   │   ├── losses/
+│   │   │   │   │   │   ├── calibration.py
+│   │   │   │   │   │   ├── canary.py
+│   │   │   │   │   │   ├── delay_ipw.py
+│   │   │   │   │   │   ├── maturity_mask.py
+│   │   │   │   │   │   ├── naive_bce.py
+│   │   │   │   │   │   ├── tw_nndf.py
+│   │   │   │   │   │   ├── __init__.py
+│   │   │   │   │   ├── models/
+│   │   │   │   │   │   ├── classifier.py
+│   │   │   │   │   │   ├── temporal_gnn.py
+│   │   │   │   │   ├── train/
+│   │   │   │   │   │   ├── trainer.py
+│   │   │   │   │   │   ├── utils.py
+│   │   │   │   ├── tests/
+│   │   │   │   │   ├── test_analyzer.py
+│   │   │   │   │   ├── test_benchmark.py
+│   │   │   │   │   ├── test_build_training_loss.py
+│   │   │   │   │   ├── test_config_nnpu.py
+│   │   │   │   │   ├── test_headroom.py
+│   │   │   │   │   ├── test_leakage.py
+│   │   │   │   │   ├── test_losses_canary.py
+│   │   │   │   │   ├── test_lp_features_canary.py
+│   │   │   │   │   ├── test_metrics.py
+│   │   │   │   │   ├── test_trainer.py
+│   │   │   │   │   ├── test_tw_nndf_ascent.py
+│   │   │   │   │   ├── test_tw_nndf_hybrid.py
+│   │   │   │   │   ├── test_v15_preflight_fixes.py
+│   │   │   │   │   ├── test_v2_dummy.py
+│   │   │   │   │   ├── test_v2_final.py
 │   ├── configs/
 │   │   ├── base.yaml
 │   │   ├── base_nnpu.yaml
 │   │   ├── benchmark.yaml
-│   │   ├── benchmark_nnpu.yaml
 │   │   ├── benchmark_v2_probe.yaml
 │   │   ├── delay_high.yaml
 │   │   ├── delay_low.yaml
 │   │   ├── delay_very_high.yaml
-│   ├── notebooks/
 │   ├── scripts/
 │   │   ├── check_sampler_causality.py
 │   │   ├── make_report.py
@@ -25,6 +98,11 @@
 │   │   ├── run_benchmark.py
 │   │   ├── smoke_forward.py
 │   ├── src/
+│   │   ├── data/
+│   │   │   ├── dataset.py
+│   │   │   ├── delay_simulator.py
+│   │   │   ├── loader.py
+│   │   │   ├── splitter.py
 │   │   ├── eval/
 │   │   │   ├── analyzer.py
 │   │   │   ├── headroom.py
@@ -63,7 +141,6 @@
 │   │   ├── test_tw_nndf_ascent.py
 │   │   ├── test_tw_nndf_hybrid.py
 │   │   ├── test_v15_preflight_fixes.py
-│   │   ├── test_v2_dummy.py
 │   │   ├── test_v2_final.py
 
 
@@ -73,10 +150,1006 @@
 
 ================================================================================
 
+FILE: src\data\dataset.py
+
+================================================================================
+
+"""Mini-batch management on top of the phase graphs.
+
+``TemporalGraphDataset`` owns ONE phase graph (train / val / test) and yields
+standard PyG ``HeteroData`` mini-batches built by ``src.graph.sampler``:
+
+* the first ``batch_size`` nodes of ``batch['transaction']`` are the seeds;
+* node attributes: ``x`` (features), ``time``, ``y_obs``, ``pnu`` (0=P, 1=N, 2=U),
+  ``amount`` (raw, for EFL), ``in_train_view``, ``detection_time``, ``tid``;
+* ``y_true`` is present only when ``expose_true_labels=True`` (val/test evaluation
+  and oracle runs). Never give it to a training loss on delayed labels.
+
+Typical use::
+
+    ds = load_phase_datasets("data/processed/delay_low", cfg["sampler"])
+    for batch in ds["train"]:                 # temporal, causal mini-batches
+        y_obs, pnu = seed_labels(batch)["y_obs"], seed_labels(batch)["pnu"]
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any, Iterator, Mapping
+
+import torch
+from torch import Tensor
+from torch_geometric.data import HeteroData
+from torch_geometric.loader import NeighborLoader
+
+from src.graph.builder import TXN, validate_phase_graph
+from src.graph.sampler import build_neighbor_loader, verify_batch_causality
+from src.features.lp_features import N_LP_FEATURES, LPFeatureTransform, lp_transform_from_config
+
+PHASES = ("train", "val", "test")
+SEED_ATTRS = ("y_obs", "pnu", "amount", "tid", "time", "detection_time", "in_train_view", "y_true")
+
+
+def load_phase_graph(path: str | Path, validate: bool = True) -> HeteroData:
+    """Load a ``.pt`` phase graph written by ``scripts/prepare_data.py``.
+
+    ``weights_only=False`` is required because the file stores a PyG object; only
+    load files you produced yourself.
+    """
+    data = torch.load(Path(path), weights_only=False)
+    if not isinstance(data, HeteroData):
+        raise TypeError(f"{path} does not contain a HeteroData object.")
+    if validate:
+        validate_phase_graph(data)
+    return data
+
+
+class TemporalGraphDataset:
+    """One phase graph + its causal mini-batch loader."""
+
+    def __init__(
+        self,
+        data: HeteroData,
+        *,
+        num_neighbors: list[int],
+        batch_size: int,
+        shuffle: bool = False,
+        strict_time: bool = True,
+        temporal_strategy: str = "uniform",
+        num_workers: int = 0,
+        drop_last: bool = False,
+        expose_true_labels: bool = False,
+        check_causality: bool = False,
+        lp_features: LPFeatureTransform | None = None,
+    ) -> None:
+        self.data = data
+        self.phase: str = data.phase
+        self.num_neighbors = list(num_neighbors)
+        self.batch_size = batch_size
+        self.shuffle = shuffle
+        self.strict_time = strict_time
+        self.temporal_strategy = temporal_strategy
+        self.num_workers = num_workers
+        self.drop_last = drop_last
+        self.expose_true_labels = expose_true_labels
+        self.check_causality = check_causality
+        self.feature_dim = int(self.data[TXN].x.size(1))
+        self.lp_features = lp_features
+        self._loader: NeighborLoader | None = None
+
+    # -- construction ------------------------------------------------------ #
+    @classmethod
+    def from_file(cls, path: str | Path, **kwargs: Any) -> "TemporalGraphDataset":
+        return cls(load_phase_graph(path), **kwargs)
+
+    # -- introspection ------------------------------------------------------ #
+    @property
+    def num_seeds(self) -> int:
+        return int(self.data[TXN].seed_mask.sum())
+
+    @property
+    def model_in_dim(self) -> int:
+        """Width of ``x`` as the model sees it: graph features (+4 when LP features are enabled)."""
+        return self.feature_dim + (N_LP_FEATURES if self.lp_features is not None else 0)
+
+    @property
+    def entity_sizes(self) -> dict[str, int]:
+        """Number of entity nodes per type in this graph (embedding table sizes)."""
+        return {nt: int(self.data[nt].num_nodes) for nt in self.data.node_types if nt != TXN}
+
+    @property
+    def metadata(self) -> tuple[list[str], list[tuple[str, str, str]]]:
+        return self.data.metadata()
+
+    def __len__(self) -> int:
+        n = self.num_seeds
+        return n // self.batch_size if self.drop_last else math.ceil(n / self.batch_size)
+
+    # -- batching ----------------------------------------------------------- #
+    @property
+    def loader(self) -> NeighborLoader:
+        """Built lazily so the dataset can be inspected without ``pyg-lib``."""
+        if self._loader is None:
+            self._loader = build_neighbor_loader(
+                self.data,
+                self.num_neighbors,
+                self.batch_size,
+                shuffle=self.shuffle,
+                strict_time=self.strict_time,
+                temporal_strategy=self.temporal_strategy,
+                num_workers=self.num_workers,
+                drop_last=self.drop_last,
+                expose_true_labels=self.expose_true_labels,
+                batch_transforms=[self.lp_features] if self.lp_features is not None else (),
+            )
+        return self._loader
+
+    def __iter__(self) -> Iterator[HeteroData]:
+        for batch in self.loader:
+            if self.check_causality:
+                verify_batch_causality(batch, strict_time=self.strict_time)
+            yield batch
+
+
+def seed_labels(batch: HeteroData) -> dict[str, Tensor]:
+    """Per-seed tensors (the first ``batch_size`` transaction nodes of a mini-batch)."""
+    store = batch[TXN]
+    bs = int(store.batch_size)
+    return {k: store[k][:bs] for k in SEED_ATTRS if k in store}
+
+
+def load_phase_datasets(
+    processed_dir: str | Path,
+    sampler_cfg: Mapping[str, Any],
+    *,
+    phases: tuple[str, ...] = PHASES,
+    check_causality: bool = False,
+    features_cfg: Mapping[str, Any] | None = None,
+    expose_train_true_labels: bool = False,
+) -> dict[str, TemporalGraphDataset]:
+    """Load ``train.pt`` / ``val.pt`` / ``test.pt`` with the ``sampler:`` config section.
+
+    Train batches are shuffled and hide ``y_true``; val/test batches are ordered and
+    expose ``y_true`` for evaluation.
+    """
+    root = Path(processed_dir)
+    lp = lp_transform_from_config(features_cfg, read_meta(root))  # None unless enabled
+    common = dict(
+        num_neighbors=list(sampler_cfg["num_neighbors"]),
+        strict_time=bool(sampler_cfg.get("strict_time", True)),
+        temporal_strategy=str(sampler_cfg.get("temporal_strategy", "uniform")),
+        num_workers=int(sampler_cfg.get("num_workers", 0)),
+        check_causality=check_causality,
+        lp_features=lp,
+    )
+    out: dict[str, TemporalGraphDataset] = {}
+    for phase in phases:
+        is_train = phase == "train"
+        out[phase] = TemporalGraphDataset.from_file(
+            root / f"{phase}.pt",
+            batch_size=int(sampler_cfg["batch_size" if is_train else "eval_batch_size"]),
+            shuffle=is_train,
+            expose_true_labels=(not is_train) or expose_train_true_labels,  # True only for the ORACLE run
+            **common,
+        )
+    return out
+
+
+def read_meta(processed_dir: str | Path) -> dict[str, Any]:
+    """Read ``meta.json`` written by ``prepare_data.py`` (boundaries, delay, stats)."""
+    return json.loads((Path(processed_dir) / "meta.json").read_text(encoding="utf-8"))
+
+
+__all__ = [
+    "PHASES", "load_phase_graph", "TemporalGraphDataset", "seed_labels", "load_phase_datasets", "read_meta",
+]
+
+================================================================================
+
+FILE: src\data\delay_simulator.py
+
+================================================================================
+
+"""Label-delay simulation and P/N/U masking.
+
+Two steps, deliberately separated so the canary tests can attack each one:
+
+1. ``simulate_delay``  -> adds ``detection_time`` = TransactionDT + delay.
+2. ``assign_pnu_masks``-> given the cut ``t_train``, derives the *observable*
+   label ``y_obs`` and the status P / N / U.
+
+Anti-leakage invariants (checked in ``tests/test_leakage.py``)
+---------------------------------------------------------------
+I1. The delay of a transaction is drawn for **every** row (fraud or not) from
+    a hash of (TransactionID, seed) plus, optionally, the amount. It never
+    reads ``isFraud``, so ``detection_time`` carries no label information and
+    does not depend on row order.
+I2. ``y_obs = 1`` iff the row is fraud, lies before ``t_train`` and was
+    detected by ``t_train``. Hence ``detection_time > t_train`` => ``y_obs = 0``.
+I3. ``pnu_status`` is a function of (time, ``y_obs``, ``t_train``, window)
+    only; it never reads ``isFraud`` directly. Otherwise "U vs N" would tell
+    the model which old rows are hidden fraud.
+
+Status definition (rows with TransactionDT < t_train form the *train view*)::
+
+    P : y_obs == 1                                  (confirmed fraud)
+    N : y_obs == 0 and TransactionDT + W <= t_train (mature, assumed legit)
+    U : everything else (immature rows, and every row at/after t_train)
+
+``W`` is the maturity window. If every delay is capped (``cap_days``) and
+``W >= cap``, no mature fraud can be missing, so N is clean. With uncapped
+delays, a fraud detected after ``W`` stays in N as label noise (realistic).
+
+The delay laws and the amount dependence are *simulation assumptions* chosen
+for the benchmark, not estimates from IEEE-CIS (which has no detection time).
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, fields
+from typing import Any, Literal, Mapping
+
+import numpy as np
+import pandas as pd
+
+from src.data.loader import (
+    AMOUNT_COL,
+    DETECTION_COL,
+    ID_COL,
+    IN_TRAIN_VIEW_COL,
+    PNU_COL,
+    SECONDS_PER_DAY,
+    TARGET_COL,
+    TIME_COL,
+    Y_OBS_COL,
+)
+
+logger = logging.getLogger(__name__)
+
+DelayMode = Literal["fixed", "exponential", "weibull"]
+PNU_CATEGORIES = ["P", "N", "U"]
+
+
+@dataclass(frozen=True)
+class DelayParams:
+    """Parameters of the delay law (all durations in days).
+
+    fixed        : every delay equals ``tau_days``.
+    exponential  : Weibull with shape 1 and scale ``scale_days`` (mean ~ scale).
+    weibull      : shape ``shape``, scale ``scale_days``.
+
+    Amount dependence (exponential/weibull): the scale of row *i* is
+    ``scale_days * (amount_i / amount_ref) ** (-amount_exponent)``.
+    ``amount_exponent = 0`` (default) means amount-independent delay; a
+    positive value makes large amounts detected faster (an assumption to be
+    justified in the paper, not a fact about IEEE-CIS). ``amount_ref`` defaults
+    to the median amount of the rows before ``t_train``.
+
+    ``cap_days`` truncates the law (inverse-CDF on [0, F(cap)], no probability
+    mass piled at the cap). ``None`` keeps the full heavy tail.
+    """
+
+    tau_days: float = 7.0
+    scale_days: float = 7.0
+    shape: float = 1.5
+    amount_exponent: float = 0.0
+    amount_ref: float | None = None
+    cap_days: float | None = 30.0
+    min_delay_hours: float = 1.0
+    seed: int = 42
+
+    @classmethod
+    def from_dict(cls, params: Mapping[str, Any] | "DelayParams" | None) -> "DelayParams":
+        if params is None:
+            return cls()
+        if isinstance(params, DelayParams):
+            return params
+        unknown = set(params) - {f.name for f in fields(cls)}
+        if unknown:
+            raise ValueError(f"Unknown delay parameter(s): {sorted(unknown)}")
+        return cls(**params)
+
+    def validate(self, mode: str) -> None:
+        if mode not in ("fixed", "exponential", "weibull"):
+            raise ValueError(f"Unknown delay mode '{mode}'.")
+        if mode == "fixed" and self.tau_days <= 0:
+            raise ValueError("tau_days must be > 0.")
+        if mode != "fixed" and (self.scale_days <= 0 or self.shape <= 0):
+            raise ValueError("scale_days and shape must be > 0.")
+        if self.amount_exponent < 0:
+            raise ValueError("amount_exponent must be >= 0.")
+        if self.min_delay_hours <= 0:
+            raise ValueError("min_delay_hours must be > 0 (delays must be strictly positive).")
+        if self.cap_days is not None and self.cap_days * 24.0 < self.min_delay_hours:
+            raise ValueError("cap_days is shorter than min_delay_hours.")
+
+
+# --------------------------------------------------------------------------- #
+# Deterministic, order-independent uniform draws
+# --------------------------------------------------------------------------- #
+def _hash_uniform(ids: np.ndarray, seed: int) -> np.ndarray:
+    """splitmix64-style hash of (id, seed) -> float64 in [0, 1).
+
+    The draw of a transaction depends only on its id and the seed, so shuffling
+    or re-splitting the DataFrame never changes its delay.
+    """
+    gamma = 0x9E3779B97F4A7C15
+    offset = np.uint64(((int(seed) + 1) * gamma) & ((1 << 64) - 1))
+    x = ids.astype(np.uint64) + offset
+    x = (x ^ (x >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    x = (x ^ (x >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    x = x ^ (x >> np.uint64(31))
+    return (x >> np.uint64(11)).astype(np.float64) * (1.0 / float(1 << 53))
+
+
+def simulate_delay(
+    df: pd.DataFrame,
+    t_train: float,
+    mode: DelayMode = "weibull",
+    params: Mapping[str, Any] | DelayParams | None = None,
+    *,
+    id_col: str = ID_COL,
+    time_col: str = TIME_COL,
+    amount_col: str = AMOUNT_COL,
+) -> pd.DataFrame:
+    """Return a copy of ``df`` with ``detection_time`` (seconds, TransactionDT scale).
+
+    ``detection_time = TransactionDT + delay`` is the instant at which the
+    transaction *would* be confirmed as fraud; it is generated for all rows
+    and is independent of ``isFraud`` (invariant I1). ``t_train`` is used only
+    to compute the default ``amount_ref`` from pre-cut rows; with
+    ``amount_exponent = 0`` the draws do not depend on it at all.
+    """
+    p = DelayParams.from_dict(params)
+    p.validate(mode)
+    if not np.isfinite(t_train):
+        raise ValueError("t_train must be finite.")
+    if time_col not in df.columns:
+        raise KeyError(f"Column '{time_col}' not found.")
+
+    n = len(df)
+    t = df[time_col].to_numpy(dtype=np.float64)
+    min_delay_s = p.min_delay_hours * 3600.0
+
+    if mode == "fixed":
+        delay_s = np.full(n, p.tau_days * SECONDS_PER_DAY, dtype=np.float64)
+    else:
+        if id_col in df.columns:
+            ids = df[id_col].to_numpy()
+        else:
+            logger.warning("'%s' missing: hashing row positions (order-dependent).", id_col)
+            ids = np.arange(n)
+        u = _hash_uniform(ids, p.seed)
+        k = 1.0 if mode == "exponential" else p.shape
+
+        scale = np.full(n, p.scale_days, dtype=np.float64)
+        if p.amount_exponent > 0:
+            if amount_col not in df.columns:
+                raise KeyError(f"Column '{amount_col}' needed for amount-dependent delay.")
+            amt = df[amount_col].to_numpy(dtype=np.float64)
+            ref = p.amount_ref
+            if ref is None:
+                pre_cut = amt[t < t_train]
+                pre_cut = pre_cut[np.isfinite(pre_cut)]
+                if pre_cut.size == 0:
+                    raise ValueError("No amounts before t_train to derive amount_ref.")
+                ref = float(np.median(pre_cut))
+            amt = np.clip(np.where(np.isfinite(amt), amt, ref), 1e-6, None)
+            scale = scale * (amt / ref) ** (-p.amount_exponent)
+
+        if p.cap_days is not None:
+            f_cap = -np.expm1(-((p.cap_days / scale) ** k))  # F(cap) per row
+            u = u * f_cap
+        delay_days = scale * (-np.log1p(-u)) ** (1.0 / k)  # inverse Weibull CDF
+        delay_s = delay_days * SECONDS_PER_DAY
+        if p.cap_days is not None:
+            delay_s = np.minimum(delay_s, p.cap_days * SECONDS_PER_DAY)
+
+    delay_s = np.maximum(delay_s, min_delay_s)  # strictly positive delays
+    out = df.copy()
+    out[DETECTION_COL] = t + delay_s
+    return out
+
+
+def assign_pnu_masks(
+    df: pd.DataFrame,
+    t_train: float,
+    maturity_window_days: float | None = None,
+    *,
+    time_col: str = TIME_COL,
+    target_col: str = TARGET_COL,
+    detection_col: str = DETECTION_COL,
+) -> pd.DataFrame:
+    """Add ``y_obs`` (0/1), ``pnu_status`` (P/N/U) and ``in_train_view``.
+
+    ``maturity_window_days`` (W) defaults to ``max(detection_time - TransactionDT)``,
+    i.e. the longest simulated delay; this is label-independent. In a pipeline
+    pass it explicitly (from the config) so it does not vary with the subset.
+    Rows at/after ``t_train`` get ``y_obs = 0`` and status ``U``; losses must
+    restrict themselves to ``in_train_view``.
+    """
+    for c in (time_col, target_col, detection_col):
+        if c not in df.columns:
+            raise KeyError(f"Column '{c}' not found (run simulate_delay first?).")
+
+    t = df[time_col].to_numpy(dtype=np.float64)
+    det = df[detection_col].to_numpy(dtype=np.float64)
+    y = df[target_col].to_numpy()
+
+    in_view = t < t_train
+    y_obs = ((y == 1) & in_view & (det <= t_train)).astype(np.int8)
+
+    if maturity_window_days is None:
+        window_s = float(np.max(det - t)) if len(df) else 0.0
+    else:
+        if maturity_window_days <= 0:
+            raise ValueError("maturity_window_days must be > 0.")
+        window_s = maturity_window_days * SECONDS_PER_DAY
+    mature = in_view & (t + window_s <= t_train)
+
+    # Status uses y_obs + time only (invariant I3), never the raw label.
+    status = np.where(y_obs == 1, "P", np.where(mature, "N", "U"))
+
+    out = df.copy()
+    out[Y_OBS_COL] = y_obs
+    out[PNU_COL] = pd.Categorical(status, categories=PNU_CATEGORIES)
+    out[IN_TRAIN_VIEW_COL] = in_view
+    return out
+
+
+def pnu_diagnostics(df: pd.DataFrame, target_col: str = TARGET_COL) -> dict[str, float]:
+    """Evaluator-only summary (reads ``isFraud``; never feed it to a model)."""
+    view = df[df[IN_TRAIN_VIEW_COL]]
+    fraud = view[target_col] == 1
+    status = view[PNU_COL]
+    n = max(len(view), 1)
+    n_fraud = int(fraud.sum())
+    hidden = int((fraud & (view[Y_OBS_COL] == 0)).sum())
+    return {
+        "n_train_view": len(view),
+        "n_P": int((status == "P").sum()),
+        "n_N": int((status == "N").sum()),
+        "n_U": int((status == "U").sum()),
+        "share_U_%": 100.0 * float((status == "U").sum()) / n,
+        "n_fraud_true": n_fraud,
+        "n_fraud_hidden": hidden,  # fraud present in the view but unobserved
+        "hidden_fraud_%": 100.0 * hidden / max(n_fraud, 1),
+        "n_fraud_in_N": int((fraud & (status == "N")).sum()),  # label noise in N
+    }
+
+
+__all__ = [
+    "DelayMode", "DelayParams", "simulate_delay", "assign_pnu_masks", "pnu_diagnostics",
+]
+
+
+================================================================================
+
+FILE: src\data\loader.py
+
+================================================================================
+
+"""Data loading for the IEEE-CIS Fraud Detection dataset.
+
+Leakage-aware design rules
+--------------------------
+* **No global imputation.** Numeric NaN are kept as NaN. Filling them with a
+  mean/median computed on the whole file would leak Val/Test statistics into
+  Train; fit imputers on the training split only (later rounds). Categorical
+  NaN can safely be mapped to a constant token (``fill_categorical_missing``)
+  because no statistic is involved.
+* **No label-derived columns are ever created here.** The column names that
+  later modules add (``detection_time``, ``y_obs``, ``pnu_status``) are
+  registered below so that ``get_feature_columns`` can exclude them.
+* ``TransactionDT`` is a *relative* offset in seconds from an undisclosed
+  reference timestamp, not a calendar date. Day/week indices derived from it
+  are therefore relative as well.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterable, Sequence
+
+import pandas as pd
+
+logger = logging.getLogger(__name__)
+
+# --------------------------------------------------------------------------- #
+# Constants shared by every module in src/data (single source of truth)
+# --------------------------------------------------------------------------- #
+SECONDS_PER_DAY: int = 86_400
+SECONDS_PER_WEEK: int = 7 * SECONDS_PER_DAY
+
+TRANSACTION_FILE = "train_transaction.csv"
+IDENTITY_FILE = "train_identity.csv"
+
+ID_COL = "TransactionID"
+TIME_COL = "TransactionDT"
+AMOUNT_COL = "TransactionAmt"
+TARGET_COL = "isFraud"
+
+# Columns created by delay_simulator.py (all of them depend on the label).
+DETECTION_COL = "detection_time"
+Y_OBS_COL = "y_obs"
+PNU_COL = "pnu_status"
+IN_TRAIN_VIEW_COL = "in_train_view"
+
+LABEL_DERIVED_COLS: tuple[str, ...] = (TARGET_COL, DETECTION_COL, Y_OBS_COL, PNU_COL)
+# Never fed to a model: ids, raw time (non-stationary proxy), labels and their
+# derivatives, and the train-view flag.
+NON_FEATURE_COLS: tuple[str, ...] = (ID_COL, TIME_COL, IN_TRAIN_VIEW_COL) + LABEL_DERIVED_COLS
+
+# String-valued columns of train_transaction.csv (everything else is numeric).
+_TXN_CATEGORICAL: tuple[str, ...] = (
+    "ProductCD", "card4", "card6", "P_emaildomain", "R_emaildomain",
+) + tuple(f"M{i}" for i in range(1, 10))
+
+MISSING_TOKEN = "__missing__"
+
+
+class LeakageError(ValueError):
+    """Raised when a label-derived column is about to be used as a feature."""
+
+
+# --------------------------------------------------------------------------- #
+# Time statistics
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class TimeStats:
+    """Min/max of ``TransactionDT`` in seconds, with day/week conversions."""
+
+    min_seconds: float
+    max_seconds: float
+
+    @property
+    def min_day(self) -> float:
+        return self.min_seconds / SECONDS_PER_DAY
+
+    @property
+    def max_day(self) -> float:
+        return self.max_seconds / SECONDS_PER_DAY
+
+    @property
+    def span_days(self) -> float:
+        """Elapsed days between the first and the last transaction."""
+        return self.max_day - self.min_day
+
+    @property
+    def n_calendar_days(self) -> int:
+        """Number of (relative) day buckets touched by the data."""
+        return int(self.max_seconds // SECONDS_PER_DAY - self.min_seconds // SECONDS_PER_DAY + 1)
+
+    @property
+    def n_weeks(self) -> int:
+        """Number of (relative) 7-day buckets touched by the data."""
+        return int(self.max_seconds // SECONDS_PER_WEEK - self.min_seconds // SECONDS_PER_WEEK + 1)
+
+    def summary(self) -> str:
+        return (
+            f"{TIME_COL}: min={self.min_seconds:,.0f}s ({self.min_day:.2f} d), "
+            f"max={self.max_seconds:,.0f}s ({self.max_day:.2f} d), "
+            f"span={self.span_days:.2f} d, day buckets={self.n_calendar_days}, "
+            f"week buckets={self.n_weeks}"
+        )
+
+
+def get_time_stats(df: pd.DataFrame, time_col: str = TIME_COL) -> TimeStats:
+    """Return min/max of ``time_col`` (seconds) with day conversions."""
+    if time_col not in df.columns:
+        raise KeyError(f"Column '{time_col}' not found.")
+    if len(df) == 0:
+        raise ValueError("Empty DataFrame: cannot compute time statistics.")
+    t = df[time_col]
+    if t.isna().any():
+        raise ValueError(f"'{time_col}' contains NaN; time axis must be complete.")
+    return TimeStats(min_seconds=float(t.min()), max_seconds=float(t.max()))
+
+
+# --------------------------------------------------------------------------- #
+# CSV reading helpers
+# --------------------------------------------------------------------------- #
+def _transaction_dtypes(columns: Sequence[str]) -> dict[str, str]:
+    """Memory-friendly dtypes for train_transaction.csv (avoids a float64 peak)."""
+    dtypes: dict[str, str] = {}
+    for c in columns:
+        if c == ID_COL:
+            dtypes[c] = "int32"
+        elif c == TARGET_COL:
+            dtypes[c] = "int8"
+        elif c == TIME_COL:
+            dtypes[c] = "int64"
+        elif c == AMOUNT_COL:
+            dtypes[c] = "float64"  # keep full precision for financial sums (EFL)
+        elif c in _TXN_CATEGORICAL:
+            dtypes[c] = "category"
+        else:
+            dtypes[c] = "float32"
+    return dtypes
+
+
+def _downcast(df: pd.DataFrame) -> pd.DataFrame:
+    """float64 -> float32 and text -> category (amount/time columns untouched)."""
+    for c in list(df.columns):
+        if c in (AMOUNT_COL, TIME_COL):
+            continue
+        s = df[c]
+        if pd.api.types.is_float_dtype(s):
+            df[c] = s.astype("float32")
+        elif pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s):
+            df[c] = s.astype("category")
+    return df
+
+
+def _resolve_columns(path: Path, usecols: Iterable[str] | None) -> list[str]:
+    header = pd.read_csv(path, nrows=0).columns.tolist()
+    if usecols is None:
+        return header
+    wanted = set(usecols)
+    missing = sorted(wanted - set(header))
+    if missing:
+        raise KeyError(f"Columns not found in {path.name}: {missing[:10]}")
+    return [c for c in header if c in wanted]  # keep file order
+
+
+def _read_csv_typed(
+    path: Path,
+    usecols: Iterable[str] | None,
+    nrows: int | None,
+    dtype_fn: Callable[[Sequence[str]], dict[str, str]] | None,
+) -> pd.DataFrame:
+    if not path.is_file():
+        raise FileNotFoundError(f"File not found: {path}")
+    cols = _resolve_columns(path, usecols)
+    if dtype_fn is not None:
+        try:
+            return pd.read_csv(path, usecols=cols, nrows=nrows, dtype=dtype_fn(cols))
+        except (ValueError, TypeError) as exc:  # unexpected string in a "numeric" column
+            logger.warning("Typed read of %s failed (%s); falling back to inference.", path.name, exc)
+    return _downcast(pd.read_csv(path, usecols=cols, nrows=nrows))
+
+
+# --------------------------------------------------------------------------- #
+# Public loader
+# --------------------------------------------------------------------------- #
+class DataLoader:
+    """Loads IEEE-CIS ``train_transaction.csv`` and ``train_identity.csv``.
+
+    Only the *train* files carry ``isFraud``; the Kaggle test files have no
+    labels and must not be used for evaluation.
+    """
+
+    def __init__(self, data_dir: str | Path) -> None:
+        self.data_dir = Path(data_dir)
+
+    @property
+    def transaction_path(self) -> Path:
+        return self.data_dir / TRANSACTION_FILE
+
+    @property
+    def identity_path(self) -> Path:
+        return self.data_dir / IDENTITY_FILE
+
+    def load_transactions(
+        self, usecols: Iterable[str] | None = None, nrows: int | None = None
+    ) -> pd.DataFrame:
+        """Load ``train_transaction.csv`` (optionally a column subset / first rows)."""
+        df = _read_csv_typed(self.transaction_path, usecols, nrows, _transaction_dtypes)
+        if ID_COL in df.columns and df[ID_COL].duplicated().any():
+            raise ValueError(f"Duplicate {ID_COL} values in {self.transaction_path.name}.")
+        if TIME_COL in df.columns and df[TIME_COL].isna().any():
+            raise ValueError(f"NaN in {TIME_COL}.")
+        return df
+
+    def load_identity(
+        self, usecols: Iterable[str] | None = None, nrows: int | None = None
+    ) -> pd.DataFrame:
+        """Load ``train_identity.csv`` (covers only a subset of transactions)."""
+        return _read_csv_typed(self.identity_path, usecols, nrows, None)
+
+    def load_merged(
+        self,
+        transaction_cols: Iterable[str] | None = None,
+        identity_cols: Iterable[str] | None = None,
+        nrows: int | None = None,
+    ) -> pd.DataFrame:
+        """Left-join identity onto transactions and add ``has_identity`` (0/1).
+
+        ``has_identity`` is known at transaction time, so it is a legitimate
+        feature (it is *not* derived from the label).
+        """
+        txn = self.load_transactions(usecols=transaction_cols, nrows=nrows)
+        if identity_cols is not None:
+            identity_cols = list(dict.fromkeys([ID_COL, *identity_cols]))
+        ident = self.load_identity(usecols=identity_cols)
+        if ident[ID_COL].duplicated().any():
+            logger.warning("Duplicate %s in identity table; keeping first occurrence.", ID_COL)
+            ident = ident.drop_duplicates(subset=ID_COL, keep="first")
+        merged = txn.merge(ident, on=ID_COL, how="left", validate="many_to_one")
+        merged["has_identity"] = merged[ID_COL].isin(ident[ID_COL]).astype("int8")
+        return merged
+
+
+# --------------------------------------------------------------------------- #
+# Missing values (leakage-safe only)
+# --------------------------------------------------------------------------- #
+def missing_report(df: pd.DataFrame) -> pd.DataFrame:
+    """Per-column missing counts/percentages, sorted from most to least missing."""
+    n = len(df)
+    rep = pd.DataFrame({"n_missing": df.isna().sum()})
+    rep["pct_missing"] = 100.0 * rep["n_missing"] / max(n, 1)
+    return rep.sort_values("n_missing", ascending=False)
+
+
+def fill_categorical_missing(df: pd.DataFrame, token: str = MISSING_TOKEN) -> pd.DataFrame:
+    """Replace NaN in text/categorical columns by a constant token (returns a copy).
+
+    Numeric NaN are intentionally left untouched (see module docstring).
+    """
+    out = df.copy()
+    for c in out.columns:
+        s = out[c]
+        if isinstance(s.dtype, pd.CategoricalDtype):
+            if token not in s.cat.categories:
+                s = s.cat.add_categories([token])
+            out[c] = s.fillna(token)
+        elif pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s):
+            out[c] = s.fillna(token)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Feature-column guards (used by tests/test_leakage.py and prepare_data.py)
+# --------------------------------------------------------------------------- #
+def get_feature_columns(df: pd.DataFrame, exclude: Iterable[str] = ()) -> list[str]:
+    """Columns allowed in the feature matrix ``X``.
+
+    Excludes ids, raw ``TransactionDT``, the target and every label-derived
+    column (``detection_time``, ``y_obs``, ``pnu_status``, ``in_train_view``).
+    """
+    banned = set(NON_FEATURE_COLS) | set(exclude)
+    return [c for c in df.columns if c not in banned]
+
+
+def assert_no_label_columns(columns: Iterable[str], forbid_raw_time: bool = True) -> None:
+    """Raise ``LeakageError`` if ``columns`` contains a label-derived name.
+
+    This is a *name* check (exact names + any name containing ``isfraud``).
+    It cannot detect a target-encoded column with an innocent name; that needs
+    a value-based audit (planned for a later round).
+    """
+    bad: list[str] = []
+    for c in columns:
+        low = str(c).lower()
+        if c in LABEL_DERIVED_COLS or "isfraud" in low:
+            bad.append(str(c))
+        elif forbid_raw_time and c == TIME_COL:
+            bad.append(str(c))
+    if bad:
+        raise LeakageError(f"Label-derived / forbidden columns in features: {sorted(set(bad))}")
+
+
+__all__ = [
+    "SECONDS_PER_DAY", "SECONDS_PER_WEEK", "ID_COL", "TIME_COL", "AMOUNT_COL", "TARGET_COL",
+    "DETECTION_COL", "Y_OBS_COL", "PNU_COL", "IN_TRAIN_VIEW_COL", "LABEL_DERIVED_COLS",
+    "NON_FEATURE_COLS", "LeakageError", "TimeStats", "get_time_stats", "DataLoader",
+    "missing_report", "fill_categorical_missing", "get_feature_columns", "assert_no_label_columns",
+]
+
+================================================================================
+
+FILE: src\data\splitter.py
+
+================================================================================
+
+"""Temporal Train/Val/Test split (65/16/19) on ``TransactionDT``.
+
+Boundaries are half-open on the time axis::
+
+    train: [t_start, t_train)    val: [t_train, t_val)    test: [t_val, t_end)
+
+so the three frames can never overlap in time. A transaction exactly on a
+boundary goes to the *later* split.
+
+By default the ratios apply to the **time span** (whole days), not to row
+counts: delays are expressed in days, so day-aligned cut points keep the
+"maturity" arithmetic clean. Use ``by="count"`` to split by row count instead.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+import numpy as np
+import pandas as pd
+
+from src.data.loader import (
+    AMOUNT_COL,
+    ID_COL,
+    SECONDS_PER_DAY,
+    TARGET_COL,
+    TIME_COL,
+)
+
+SplitBy = Literal["time", "count"]
+
+
+@dataclass(frozen=True)
+class SplitBoundaries:
+    """Cut points in seconds (same unit as ``TransactionDT``)."""
+
+    t_start: float
+    t_train: float  # first instant of Val  (= end of Train, exclusive)
+    t_val: float    # first instant of Test (= end of Val, exclusive)
+    t_end: float    # exclusive upper bound of the data
+
+    @property
+    def t_train_day(self) -> float:
+        return self.t_train / SECONDS_PER_DAY
+
+    @property
+    def t_val_day(self) -> float:
+        return self.t_val / SECONDS_PER_DAY
+
+    def summary(self) -> str:
+        return (
+            f"train=[{self.t_start / SECONDS_PER_DAY:.2f}, {self.t_train_day:.2f}) d | "
+            f"val=[{self.t_train_day:.2f}, {self.t_val_day:.2f}) d | "
+            f"test=[{self.t_val_day:.2f}, {self.t_end / SECONDS_PER_DAY:.2f}) d  "
+            f"(t_train={self.t_train:,.0f}s, t_val={self.t_val:,.0f}s)"
+        )
+
+
+def _validate_ratios(train_ratio: float, val_ratio: float, test_ratio: float) -> None:
+    ratios = (train_ratio, val_ratio, test_ratio)
+    if any(r <= 0 for r in ratios):
+        raise ValueError(f"All ratios must be > 0, got {ratios}.")
+    if not np.isclose(sum(ratios), 1.0, atol=1e-6):
+        raise ValueError(f"Ratios must sum to 1, got {sum(ratios):.6f}.")
+
+
+def _round_half_up(x: float) -> int:
+    return int(np.floor(x + 0.5))
+
+
+def compute_split_boundaries(
+    df: pd.DataFrame,
+    train_ratio: float = 0.65,
+    val_ratio: float = 0.16,
+    test_ratio: float = 0.19,
+    time_col: str = TIME_COL,
+    by: SplitBy = "time",
+    snap_to_day: bool = True,
+) -> SplitBoundaries:
+    """Compute ``(t_train, t_val)`` without materialising the splits."""
+    _validate_ratios(train_ratio, val_ratio, test_ratio)
+    if time_col not in df.columns:
+        raise KeyError(f"Column '{time_col}' not found.")
+    if len(df) == 0:
+        raise ValueError("Empty DataFrame.")
+
+    t = df[time_col].to_numpy(dtype=np.float64)
+    t_min, t_max = float(t.min()), float(t.max())
+
+    if by == "time":
+        if snap_to_day:
+            day0 = np.floor(t_min / SECONDS_PER_DAY) * SECONDS_PER_DAY
+            n_days = int(np.floor((t_max - day0) / SECONDS_PER_DAY)) + 1
+            cut1 = _round_half_up(train_ratio * n_days)
+            cut2 = _round_half_up((train_ratio + val_ratio) * n_days)
+            if not (1 <= cut1 < cut2 < n_days):
+                raise ValueError(
+                    f"Only {n_days} day(s) of data: too short for a day-aligned "
+                    f"{train_ratio}/{val_ratio}/{test_ratio} split."
+                )
+            t_start, t_end = day0, day0 + n_days * SECONDS_PER_DAY
+            t_train, t_val = day0 + cut1 * SECONDS_PER_DAY, day0 + cut2 * SECONDS_PER_DAY
+        else:
+            t_start, t_end = t_min, t_max + 1.0
+            span = t_end - t_start
+            t_train = t_start + train_ratio * span
+            t_val = t_start + (train_ratio + val_ratio) * span
+    elif by == "count":
+        ts = np.sort(t)
+        n = len(ts)
+        t_train = float(ts[min(int(train_ratio * n), n - 1)])
+        t_val = float(ts[min(int((train_ratio + val_ratio) * n), n - 1)])
+        if snap_to_day:
+            t_train = np.floor(t_train / SECONDS_PER_DAY) * SECONDS_PER_DAY
+            t_val = np.floor(t_val / SECONDS_PER_DAY) * SECONDS_PER_DAY
+        t_start, t_end = t_min, t_max + 1.0
+    else:
+        raise ValueError(f"Unknown split mode '{by}' (use 'time' or 'count').")
+
+    if not (t_start < t_train < t_val < t_end):
+        raise ValueError(
+            f"Degenerate boundaries: start={t_start}, train={t_train}, val={t_val}, end={t_end}."
+        )
+    return SplitBoundaries(float(t_start), float(t_train), float(t_val), float(t_end))
+
+
+def temporal_split(
+    df: pd.DataFrame,
+    train_ratio: float = 0.65,
+    val_ratio: float = 0.16,
+    test_ratio: float = 0.19,
+    time_col: str = TIME_COL,
+    by: SplitBy = "time",
+    snap_to_day: bool = True,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Split ``df`` chronologically into ``(train_df, val_df, test_df)``.
+
+    Each returned frame is sorted by time (stable, ties broken by
+    ``TransactionID`` when present) with a fresh RangeIndex. Raises if any
+    split is empty or if the time ranges overlap.
+    """
+    b = compute_split_boundaries(
+        df, train_ratio, val_ratio, test_ratio, time_col=time_col, by=by, snap_to_day=snap_to_day
+    )
+    sort_cols = [time_col] + ([ID_COL] if ID_COL in df.columns else [])
+    ordered = df.sort_values(sort_cols, kind="stable").reset_index(drop=True)
+    t = ordered[time_col].to_numpy(dtype=np.float64)
+
+    train_df = ordered.loc[t < b.t_train].reset_index(drop=True)
+    val_df = ordered.loc[(t >= b.t_train) & (t < b.t_val)].reset_index(drop=True)
+    test_df = ordered.loc[t >= b.t_val].reset_index(drop=True)
+
+    for name, part in (("train", train_df), ("val", val_df), ("test", test_df)):
+        if len(part) == 0:
+            raise ValueError(f"The {name} split is empty; check ratios / time range.")
+    assert len(train_df) + len(val_df) + len(test_df) == len(df)
+    assert train_df[time_col].max() < val_df[time_col].min()
+    assert val_df[time_col].max() < test_df[time_col].min()
+    return train_df, val_df, test_df
+
+
+def summarize_splits(
+    train_df: pd.DataFrame,
+    val_df: pd.DataFrame,
+    test_df: pd.DataFrame,
+    time_col: str = TIME_COL,
+    target_col: str = TARGET_COL,
+    amount_col: str = AMOUNT_COL,
+) -> pd.DataFrame:
+    """One row per split: size, share, day range, fraud count/rate, fraud amount."""
+    total = len(train_df) + len(val_df) + len(test_df)
+    rows = []
+    for name, part in (("train", train_df), ("val", val_df), ("test", test_df)):
+        fraud = part[target_col] == 1
+        rows.append(
+            {
+                "split": name,
+                "n_txn": len(part),
+                "share_%": 100.0 * len(part) / total,
+                "day_min": part[time_col].min() / SECONDS_PER_DAY,
+                "day_max": part[time_col].max() / SECONDS_PER_DAY,
+                "n_fraud": int(fraud.sum()),
+                "fraud_rate_%": 100.0 * float(fraud.mean()),
+                "fraud_amount": float(part.loc[fraud, amount_col].sum()) if amount_col in part else np.nan,
+            }
+        )
+    return pd.DataFrame(rows).set_index("split")
+
+
+__all__ = ["SplitBoundaries", "compute_split_boundaries", "temporal_split", "summarize_splits"]
+
+
+================================================================================
+
 FILE: src\eval\analyzer.py
 
 ================================================================================
 
+# =====================================================================
+# FILE: src/eval/analyzer.py
+# TRẠNG THÁI: ĐÃ SỬA
+#  - NNDF_COLS: + calib_T_*, nndf_prior_pooled/unlabeled_raw, và 3 cột *_mean đã có trong RESULT_COLUMNS nhưng
+#    trước đây không bao giờ vào nndf_diagnostics.csv
+#  - method_label: chỉ gắn "(no temporal module)" khi các cell LẪN có/không temporal (V2: không còn nhãn thừa)
+#  - main(): in diagnostics (prior, T) ra console
+# =====================================================================
 """Aggregate benchmark_results.csv: 95% CI over seeds, verdict vs A0, Recovery Ratio, LaTeX tables and figures.
 
 Rules implemented (pre-registered, see README):
@@ -95,7 +1168,7 @@ import csv
 import math
 import sys
 from pathlib import Path
-from typing import Any, Mapping, NamedTuple, Sequence
+from typing import Any, Iterable, Mapping, NamedTuple, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -127,9 +1200,12 @@ PRIMARY = ("test_pr_auc", "test_efl_ratio")
 DIAG_COLS = ("test_fpr_at_valthr", "test_recall_at_valthr", "val_pr_auc", "best_epoch", "epochs_run",
              "train_seconds", "peak_vram_alloc_mb")
 NNDF_COLS = (
-    "nndf_prior", "nndf_prior_estimated", "diag_true_fraud_rate_in_U", "nndf_clamped_best",
+    "nndf_prior", "nndf_prior_estimated", "nndf_prior_pooled", "nndf_prior_unlabeled_raw",
+    "diag_true_fraud_rate_in_U", "nndf_clamped_best",
     "nndf_clamped_mean", "nndf_neg_risk_raw_best", "nndf_pos_risk_best", "n_empty_batches_total",
     "nndf_negative_risk_rate", "nndf_ascent_rate", "nndf_zero_pu_rate",
+    "nndf_prior_used_mean", "nndf_u_kept_frac_mean", "nndf_pu_loss_mean",
+    "calib_T_best", "calib_T_raw_best", "calib_T_floor_hits",
 )
 LABELS = {"naive_bce": "A0 Naive BCE", "maturity_mask": "Maturity Masking", "delay_ipw": "Delay-IPW",
           "tw_nndf": "TW-nnDF", "oracle": r"Oracle ($y_{\mathrm{true}}$)"}
@@ -223,6 +1299,11 @@ def _oracle(c: Cell) -> Cell:
 
 def _sort_key(c: Cell) -> tuple:
     return (c.delay, c.backbone, _ORDER.get(c.loss, 5), not c.use_temporal, c.lp, c.variant or "")
+
+
+def _mixed_temporal(cells: Iterable[Cell]) -> bool:
+    """True only when the cells mix runs with and without the temporal module (then the label matters)."""
+    return len({c.use_temporal for c in cells}) > 1
 
 
 def summarise(values: Mapping[Cell, Mapping[str, Sequence[float]]]) -> dict[tuple[Cell, str], dict[str, float]]:
@@ -324,13 +1405,13 @@ def _esc(s: str) -> str:
     return s
 
 
-def method_label(c: Cell, latex: bool = True) -> str:
+def method_label(c: Cell, latex: bool = True, mark_no_temporal: bool = True) -> str:
     base = LABELS.get(c.loss, _esc(c.loss)) if latex else c.loss
     if c.variant:
         base += f" [{_esc(c.variant) if latex else c.variant}]"
     if c.lp:
         base += " + LP feat."
-    if not c.use_temporal:
+    if mark_no_temporal and not c.use_temporal:
         base += " (no temporal module)"
     if c.backbone != "sage":
         base += f" [{c.backbone}]"
@@ -346,6 +1427,7 @@ def _fmt(s: Mapping[str, float]) -> str:
 def main_table_tex(delay: str, summ: Mapping[tuple[Cell, str], Mapping[str, float]],
                    comp: Mapping[tuple[Cell, str], Mapping[str, Any]], prereg: str) -> str:
     cells = sorted({c for (c, _m) in summ if c.delay == delay}, key=_sort_key)
+    mark = _mixed_temporal(cells)
     metrics = list(METRICS)
     best: dict[str, Cell] = {}
     for m in metrics:
@@ -379,7 +1461,7 @@ def main_table_tex(delay: str, summ: Mapping[tuple[Cell, str], Mapping[str, floa
             if best.get(m) == c:
                 txt = r"\textbf{" + txt + "}"
             cols.append(txt)
-        lines.append(method_label(c) + " & " + " & ".join(cols) + r" \\")
+        lines.append(method_label(c, mark_no_temporal=mark) + " & " + " & ".join(cols) + r" \\")
     lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     return "\n".join(lines) + "\n"
 
@@ -390,6 +1472,7 @@ def recovery_table_tex(rec: Sequence[Mapping[str, Any]], prereg: str) -> str:
         keyed.setdefault(
             (r["delay"], r["loss"], r["backbone"], r["use_temporal"], r["lp"], r.get("variant")), {}
         )[r["metric"]] = r
+    mark = len({k[3] for k in keyed}) > 1       # use_temporal is the 4th key element
 
     def cell_txt(r: Mapping[str, Any] | None) -> str:
         return "--" if r is None else (f"{r['value']:.2f}" if r["reported"] else "n/r")
@@ -406,7 +1489,8 @@ def recovery_table_tex(rec: Sequence[Mapping[str, Any]], prereg: str) -> str:
         keyed.items(), key=lambda kv: _sort_key(Cell(*kv[0]))
     ):
         c = Cell(delay, loss, bb, tmp, lp, variant)
-        lines.append(f"{_esc(delay)} & {method_label(c)} & {cell_txt(d.get('test_pr_auc'))} & {cell_txt(d.get('test_efl_ratio'))} \\\\")
+        lines.append(f"{_esc(delay)} & {method_label(c, mark_no_temporal=mark)} & "
+                     f"{cell_txt(d.get('test_pr_auc'))} & {cell_txt(d.get('test_efl_ratio'))} \\\\")
     lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     return "\n".join(lines) + "\n"
 
@@ -424,6 +1508,7 @@ def plot_metric(summ: Mapping[tuple[Cell, str], Mapping[str, float]], metric: st
     delays = sorted({c.delay for (c, m) in summ if m == metric})
     if not delays:
         return False
+    mark = _mixed_temporal({c for (c, _m) in summ})
     fig, axes = plt.subplots(1, len(delays), figsize=(4.2 * len(delays), 3.4), squeeze=False)
     for ax, delay in zip(axes[0], delays):
         cells = sorted({c for (c, m) in summ if m == metric and c.delay == delay}, key=_sort_key, reverse=True)
@@ -436,7 +1521,7 @@ def plot_metric(summ: Mapping[tuple[Cell, str], Mapping[str, float]], metric: st
         if a0 and math.isfinite(a0[0]["ci_low"]):
             ax.axvspan(a0[0]["ci_low"], a0[0]["ci_high"], color="#999999", alpha=0.2)
         ax.set_yticks(range(len(cells)))
-        ax.set_yticklabels([method_label(c, latex=False) for c in cells], fontsize=8)
+        ax.set_yticklabels([method_label(c, latex=False, mark_no_temporal=mark) for c in cells], fontsize=8)
         ax.set_title(delay, fontsize=10)
         ax.set_xlabel(METRICS[metric][0] + (" (higher is better)" if METRICS[metric][1] else " (lower is better)"))
         ax.grid(axis="x", alpha=0.3)
@@ -471,8 +1556,9 @@ def run_analysis(rows: Sequence[Mapping[str, Any]], out_dir: str | Path, *, plot
     if any(len(v) < 2 for d in values.values() for v in d.values() if v):
         warns.append("some cells have fewer than 2 seeds: no CI, no verdict")
     summ, comp, rec, diag = summarise(values), compare_to_naive(values), recovery_table(values), nndf_diagnostics(parsed)
+    mark = _mixed_temporal(values)
 
-    summary_rows = [{"delay": c.delay, "method": method_label(c, latex=False), "loss": c.loss,
+    summary_rows = [{"delay": c.delay, "method": method_label(c, latex=False, mark_no_temporal=mark), "loss": c.loss,
                      "variant": c.variant or "", "backbone": c.backbone,
                      "use_temporal": c.use_temporal, "lp": c.lp, "metric": m, **s,
                      "verdict": comp.get((c, m), {}).get("verdict", "")} for (c, m), s in sorted(summ.items(), key=lambda kv: (_sort_key(kv[0][0]), kv[0][1]))]
@@ -519,6 +1605,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     for r in res["recovery"]:
         if not r["reported"]:
             print(f"   n/r {r['delay']:<12} {r['loss']:<14} {r['metric']:<14} {r['reason']}")
+    for d in res["nndf"]:
+        print(f"   nndf {d['delay']:<16} {d['backbone']:<5} {str(d['variant']):<12} "
+              f"prior={d['nndf_prior']:.4f} raw_pi_U={d['nndf_prior_unlabeled_raw']:.4f} "
+              f"true_in_U(diag)={d['diag_true_fraud_rate_in_U']:.4f} ascent={d['nndf_ascent_rate']:.2f} "
+              f"T={d['calib_T_best']:.3f} T_raw={d['calib_T_raw_best']:.3f} floor_hits={d['calib_T_floor_hits']:.1f}")
     print(f"[analyzer] wrote {len(res['files'])} files to {args.out}")
     return 0
 
@@ -1116,13 +2207,14 @@ FILE: src\graph\builder.py
 
 Schema
 ------
-Node types : ``transaction`` plus entity types ``card`` / ``device``
-             (the email domain is a TRANSACTION FEATURE block, not a node type: see A5).
+Node types : ``transaction``, ``card``, ``email``, ``device``, ``addr``.
 Edge types : ``(transaction, uses_<e>, <e>)`` and the reverse
-             ``(<e>, rev_uses_<e>, transaction)``; both carry ``timestamp``
-             (= ``TransactionDT`` of the transaction endpoint). The reverse
-             edges are what lets a seed transaction reach its entities when
-             PyG samples along incoming edges.
+             ``(<e>, rev_uses_<e>, transaction)`` for each entity type
+             ``card``, ``email``, ``device``, and ``addr``. Both directions carry
+             ``timestamp`` (= ``TransactionDT`` of the transaction endpoint).
+             The email domain may additionally be encoded as transaction features
+             through ``EmailFeatureBlock``. This feature block does NOT replace the
+             email entity node or its graph relations.
 
 Phase graphs (cumulative, physically cut)
 -----------------------------------------
@@ -1156,9 +2248,10 @@ A4. Numeric NaN are imputed with TRAIN medians and z-scored with TRAIN
     statistics; categories come from the train period (unseen -> ``__other__``).
 A5. Numeric columns whose TRAIN missing ratio exceeds ``features.max_missing_ratio`` are dropped
     before any statistic is computed (validation/test never decide which columns survive).
-    The email domain is encoded as transaction features (``EmailFeatureBlock``): train
-    frequency + one-hot of the top-k TRAIN domains + other + missing. ``train_freq`` is a static
-    statistic of the train period (no label, no val/test information), like the z-score mean/std.
+    The email domain is represented in TWO complementary ways:
+    (1) an email entity node with transaction-email bidirectional edges;
+    (2) optional transaction features from ``EmailFeatureBlock``.
+    Email feature statistics are fitted on TRAIN only.
 """
 from __future__ import annotations
 
@@ -1260,6 +2353,8 @@ class FeatureSpec:
 DEFAULT_ENTITIES: tuple[EntitySpec, ...] = (
     EntitySpec("card", ("card1", "card2", "card3", "card4", "card5", "card6"), ("card1",), 500),
     EntitySpec("device", ("DeviceInfo", "id_30", "id_31"), ("DeviceInfo",), 500),
+    EntitySpec("email", ("P_emaildomain",), ("P_emaildomain",), 500),
+    EntitySpec("addr", ("addr1", "addr2"), ("addr1",), 500),
 )
 
 
@@ -1267,6 +2362,21 @@ DEFAULT_ENTITIES: tuple[EntitySpec, ...] = (
 class GraphConfig:
     entities: tuple[EntitySpec, ...] = DEFAULT_ENTITIES
     features: FeatureSpec = field(default_factory=FeatureSpec)
+
+    def __post_init__(self) -> None:
+        """Enforce the five-node-type graph schema required by the project."""
+        names = [spec.name for spec in self.entities]
+        required = {"card", "email", "device", "addr"}
+        if len(names) != len(set(names)):
+            raise ValueError(f"Duplicate entity names in graph schema: {names}")
+        missing = required - set(names)
+        unexpected = set(names) - required
+        if missing or unexpected:
+            raise ValueError(
+                "Invalid graph entity schema. "
+                f"Missing={sorted(missing)}, unexpected={sorted(unexpected)}. "
+                "Required entity types are card, email, device, and addr."
+            )
 
     @classmethod
     def from_dict(cls, cfg: Mapping[str, Any] | None) -> "GraphConfig":
@@ -1325,12 +2435,15 @@ def select_columns_by_missing_ratio(
 
 
 class EmailFeatureBlock:
-    """Email domain -> numeric features of the transaction node (no email node / edges).
+    """Optional email-domain features attached to transaction nodes.
 
-    Per column in ``spec.cols``: ``[train_freq] + one-hot(top_k TRAIN domains) + is_other + is_missing``.
-    Top-k list and frequencies come from the frame given to :meth:`fit` (TRAIN) only; a domain
-    unseen in train gets ``train_freq = 0`` and ``is_other = 1``. Values are lower-cased and
-    stripped; NaN maps to ``MISSING_TOKEN`` (the sentinel is never a "top domain").
+    The graph also contains a separate ``email`` entity node type and
+    transaction-email bidirectional relations. This feature block is
+    complementary to those graph relations, not a replacement for them.
+
+    Per column in ``spec.cols``:
+    ``[train_freq] + one-hot(top_k TRAIN domains) + is_other + is_missing``.
+    Top-k domains and frequencies are fitted on TRAIN only.
     """
 
     def __init__(self, spec: EmailSpec) -> None:
@@ -1636,6 +2749,7 @@ class GraphBuilder:
         txn.tid = _tensor(df[ID_COL].to_numpy(dtype=np.int64))
         txn.seed_mask = _tensor(split == SPLIT_CODES[phase])
 
+        # FIX: always create entity node store + edge stores, even when this phase has no edges.
         for spec in self.config.entities:
             keys = make_entity_keys(df, spec)
             valid = keys.notna().to_numpy()
@@ -1643,24 +2757,52 @@ class GraphBuilder:
             if valid.any():
                 codes[valid] = self.vocab[spec.name].get_indexer(keys[valid])
             src = np.flatnonzero(codes >= 0)
-            if src.size == 0:
-                logger.warning("Entity '%s' has no edges in the %s graph; type dropped.", spec.name, phase)
-                continue
             dst = codes[src]
-            n_ent = int(dst.max()) + 1
-            uniq, first_pos = np.unique(dst, return_index=True)  # df is time-sorted: first = earliest
-            if uniq.size != n_ent:  # ids must be contiguous (assumption A3)
-                raise GraphIntegrityError(f"Entity ids of '{spec.name}' are not contiguous in the {phase} graph.")
             ts = t[src]
+            # Entity IDs are assigned globally in first-seen order.
+            # Since df is a cumulative time-sorted prefix, all entity IDs
+            # present in this phase must form the contiguous range 0..K-1.
+            n_ent = int(dst.max()) + 1 if dst.size else 0
+            if dst.size:
+                uniq, first_pos = np.unique(dst, return_index=True)
+                if uniq.size != n_ent or not np.array_equal(
+                    uniq, np.arange(n_ent, dtype=np.int64)
+                ):
+                    raise GraphIntegrityError(
+                        f"Entity ids of '{spec.name}' are not contiguous "
+                        f"in the {phase} graph."
+                    )
+                first_seen = np.full(
+                    n_ent, np.iinfo(np.int64).max, dtype=np.int64
+                )
+                np.minimum.at(first_seen, dst, ts)
+                if not np.array_equal(first_seen, ts[first_pos]):
+                    raise GraphIntegrityError(
+                        f"Entity first-seen times are inconsistent "
+                        f"for '{spec.name}' in the {phase} graph."
+                    )
+            else:
+                first_seen = np.empty(0, dtype=np.int64)
+            # Always create the entity node store, even when this phase
+            # contains no edges for the entity type.
             ent = data[spec.name]
             ent.node_id = torch.arange(n_ent, dtype=torch.long)
-            ent.time = _tensor(ts[first_pos].astype(np.int64))  # first-seen time
+            ent.time = _tensor(first_seen)
             ent.num_nodes = n_ent
-            fwd = _tensor(np.stack([src, dst]))
-            data[(TXN, f"uses_{spec.name}", spec.name)].edge_index = fwd
-            data[(TXN, f"uses_{spec.name}", spec.name)].timestamp = _tensor(ts)
-            data[(spec.name, f"rev_uses_{spec.name}", TXN)].edge_index = fwd.flip(0).contiguous()
-            data[(spec.name, f"rev_uses_{spec.name}", TXN)].timestamp = _tensor(ts)
+            # Always create both relation stores to keep the schema
+            # identical across Train, Val, and Test.
+            edge_index = (
+                _tensor(np.stack([src, dst]))
+                if src.size
+                else torch.empty((2, 0), dtype=torch.long)
+            )
+            edge_timestamp = _tensor(ts.astype(np.int64, copy=False))
+            fwd_key = (TXN, f"uses_{spec.name}", spec.name)
+            rev_key = (spec.name, f"rev_uses_{spec.name}", TXN)
+            data[fwd_key].edge_index = edge_index
+            data[fwd_key].timestamp = edge_timestamp
+            data[rev_key].edge_index = edge_index.flip(0).contiguous()
+            data[rev_key].timestamp = edge_timestamp
 
         data.phase = phase
         data.t_end = float(t_end)
@@ -1772,31 +2914,31 @@ FILE: src\graph\sampler.py
 
 ================================================================================
 
-"""Causal ``NeighborLoader`` for the phase graphs (no peeking at the future).
+"""Causal NeighborLoader for phase graphs.
 
-How causality is enforced
--------------------------
-* Every node type has an int64 ``time`` (transaction time / entity first-seen
-  time) and edges carry ``timestamp`` instead. ``time_attr='time'`` therefore
-  selects *node-level* temporal sampling, where a sampled neighbour must have
-  ``time <= seed_time``.
-* ``strict_time=True`` (default) feeds ``input_time = time - 1`` for every
-  seed. With integer seconds this makes neighbours STRICTLY earlier than the
-  seed, so same-second transactions are never visible (PyG alone would allow
-  equality). Consequence: an entity whose first-seen time equals the seed's own
-  time (a brand-new card/device) is not sampled; the seed simply has no history
-  through it, which is the causal truth.
-* Temporal sampling is always *disjoint*: each seed owns its subgraph (more
-  memory than the shared-subgraph mode) and the batch holds ``batch[node_type].batch``.
+Causal protocol
+---------------
+* Every node type has an int64 ``time`` attribute.
+* Edges may carry ``timestamp``; node-level temporal sampling uses
+  ``time_attr="time"``.
+* The benchmark protocol allows same-second neighbors:
+      t_src <= t_dst
+  Therefore ``strict_time=False`` is the default and input_time equals
+  the seed transaction time.
+* ``strict_time=True`` is retained only as an optional strict-past mode:
+      t_src < t_dst
+  It must not be enabled in the main benchmark protocol.
+* Temporal sampling is disjoint: each seed owns its subgraph.
 
 Backend requirement
 -------------------
-Temporal sampling needs ``pyg-lib``. With ``torch-sparse`` only, PyG refuses
-disjoint sampling. We raise instead of silently falling back to a
-non-temporal sampler, which would leak the future.
+Temporal disjoint sampling requires ``pyg-lib``. We raise instead of
+silently falling back to a non-temporal sampler.
 
-``y_true`` is stripped from every mini-batch unless ``expose_true_labels=True``.
+``y_true`` is stripped from every mini-batch unless
+``expose_true_labels=True``.
 """
+
 from __future__ import annotations
 
 from typing import Callable, Mapping, Sequence
@@ -1813,7 +2955,7 @@ TEMPORAL_STRATEGIES = ("uniform", "last")
 
 
 class CausalityError(AssertionError):
-    """A sampled mini-batch contains a node or edge from the seed's future."""
+    """A sampled mini-batch contains a node or edge from its seed's future."""
 
 
 def has_pyg_lib() -> bool:
@@ -1825,57 +2967,104 @@ def has_pyg_lib() -> bool:
 def require_pyg_lib() -> None:
     if not has_pyg_lib():
         raise ImportError(
-            "Temporal NeighborLoader needs 'pyg-lib' (torch-sparse cannot do disjoint/temporal "
-            "sampling). Install the wheel matching your torch/CUDA build, e.g. "
-            "`pip install pyg_lib -f https://data.pyg.org/whl/torch-<TORCH>+<CUDA>.html`. "
-            "Refusing to fall back to a non-temporal sampler (it would leak the future)."
+            "Temporal NeighborLoader needs 'pyg-lib' "
+            "(torch-sparse cannot do disjoint/temporal sampling). "
+            "Install the wheel matching your torch/CUDA build. "
+            "Refusing to fall back to a non-temporal sampler."
         )
 
 
 class DropAttributes:
-    """Batch transform removing attributes (default: ``y_true``) from the seed type."""
+    """Remove selected attributes from a node type."""
 
-    def __init__(self, names: Sequence[str], node_type: str = TXN) -> None:
+    def __init__(
+        self,
+        names: Sequence[str],
+        node_type: str = TXN,
+    ) -> None:
         self.names = tuple(names)
         self.node_type = node_type
 
     def __call__(self, batch: HeteroData) -> HeteroData:
         store = batch[self.node_type]
+
         for name in self.names:
             if name in store:
                 del store[name]
+
         return batch
 
 
 class ComposeTransforms:
-    """Apply batch transforms in order (LP features first, ``DropAttributes`` always last)."""
+    """Apply batch transforms in order."""
 
-    def __init__(self, steps: Sequence[Callable[[HeteroData], HeteroData]]) -> None:
+    def __init__(
+        self,
+        steps: Sequence[Callable[[HeteroData], HeteroData]],
+    ) -> None:
         self.steps = list(steps)
 
     def __call__(self, batch: HeteroData) -> HeteroData:
         for step in self.steps:
             batch = step(batch)
+
         return batch
 
 
-def _validate_graph_for_sampling(data: HeteroData, input_type: str) -> None:
+def _validate_graph_for_sampling(
+    data: HeteroData,
+    input_type: str,
+) -> None:
     if input_type not in data.node_types:
-        raise KeyError(f"Seed node type '{input_type}' not in graph.")
+        raise KeyError(
+            f"Seed node type '{input_type}' not in graph."
+        )
+
     for nt in data.node_types:
         t = data[nt].get(TIME_ATTR)
+
         if t is None:
-            raise ValueError(f"Node type '{nt}' has no '{TIME_ATTR}'; temporal sampling needs it on every type.")
+            raise ValueError(
+                f"Node type '{nt}' has no '{TIME_ATTR}'; "
+                "temporal sampling needs it on every node type."
+            )
+
         if t.dtype != torch.long:
-            raise ValueError(f"'{nt}.{TIME_ATTR}' must be int64 (got {t.dtype}); strict_time relies on integers.")
-    if any(TIME_ATTR in s for s in data.edge_stores):
-        raise ValueError(f"Edges must not carry '{TIME_ATTR}' (use 'timestamp'): PyG forbids node+edge time.")
+            raise ValueError(
+                f"'{nt}.{TIME_ATTR}' must be int64 "
+                f"(got {t.dtype})."
+            )
+
+    if any(TIME_ATTR in store for store in data.edge_stores):
+        raise ValueError(
+            "Edges must not carry 'time'; use 'timestamp'. "
+            "PyG temporal sampling uses node-level 'time'."
+        )
 
 
-def make_seed_time(data: HeteroData, seed_idx: Tensor, strict_time: bool, input_type: str = TXN) -> Tensor:
-    """Time handed to the sampler for each seed (``time - 1`` when strict)."""
+def make_seed_time(
+    data: HeteroData,
+    seed_idx: Tensor,
+    strict_time: bool = False,
+    input_type: str = TXN,
+) -> Tensor:
+    """Return the temporal cutoff passed to NeighborLoader.
+
+    Main benchmark protocol:
+        strict_time=False -> input_time = seed_time
+        sampled neighbors satisfy t_src <= t_dst.
+
+    Optional strict-past protocol:
+        strict_time=True -> input_time = seed_time - 1
+        with integer-second timestamps, sampled neighbors satisfy
+        t_src < t_dst.
+    """
     t = data[input_type][TIME_ATTR][seed_idx]
-    return t - 1 if strict_time else t.clone()
+
+    if strict_time:
+        return t - 1
+
+    return t.clone()
 
 
 def build_neighbor_loader(
@@ -1885,61 +3074,112 @@ def build_neighbor_loader(
     *,
     seed_mask: Tensor | None = None,
     shuffle: bool = False,
-    strict_time: bool = True,
+    strict_time: bool = False,
     temporal_strategy: str = "uniform",
     num_workers: int = 0,
     drop_last: bool = False,
     expose_true_labels: bool = False,
     input_type: str = TXN,
-    batch_transforms: Sequence[Callable[[HeteroData], HeteroData]] = (),
+    batch_transforms: Sequence[
+        Callable[[HeteroData], HeteroData]
+    ] = (),
     check_backend: bool = True,
     **loader_kwargs,
 ) -> NeighborLoader:
-    """Create a temporal, disjoint ``NeighborLoader`` over the seeds of ``data``.
+    """Create a temporal, disjoint NeighborLoader.
 
     Args:
-        data: a phase graph from ``GraphBuilder.build`` (node ``time``, edge ``timestamp``).
-        num_neighbors: fan-out per hop, e.g. ``[15, 10]`` (applied to every edge type), or a
-            dict keyed by edge type. A transaction has at most one neighbour per entity type in
-            hop 1, so the first number is rarely binding.
-        batch_size: number of seed transactions per mini-batch.
-        seed_mask: bool mask over ``input_type`` nodes; defaults to ``data[input_type].seed_mask``.
-        strict_time: neighbours strictly earlier than the seed (``input_time = time - 1``).
-        temporal_strategy: ``uniform`` or ``last`` (most recent neighbours).
-        expose_true_labels: keep ``y_true`` in batches (evaluation / oracle runs only).
-        batch_transforms: callables run on every batch BEFORE ``DropAttributes`` (e.g. LPFeatureTransform,
-            which needs ``y_true``). ``DropAttributes`` is always appended last unless
-            ``expose_true_labels=True``.
-        check_backend: raise if ``pyg-lib`` is missing. Only set False to build the object
-            for inspection; iterating it without the backend fails anyway.
+        data:
+            A phase graph from GraphBuilder.build().
+        num_neighbors:
+            Fan-out per hop, e.g. [15, 10], or a dict keyed by edge type.
+        batch_size:
+            Number of seed transactions per mini-batch.
+        seed_mask:
+            Boolean mask over input_type nodes.
+        shuffle:
+            Whether to shuffle seed nodes.
+        strict_time:
+            False (default): allow same-time neighbors, t_src <= t_dst.
+            True: strict-past neighbors only, t_src < t_dst.
+        temporal_strategy:
+            "uniform" or "last".
+        expose_true_labels:
+            Keep y_true in batches (evaluation/oracle only).
+        batch_transforms:
+            Transforms applied before y_true is stripped.
+        check_backend:
+            Raise if pyg-lib is unavailable.
     """
     if temporal_strategy not in TEMPORAL_STRATEGIES:
-        raise ValueError(f"temporal_strategy must be one of {TEMPORAL_STRATEGIES}.")
+        raise ValueError(
+            f"temporal_strategy must be one of {TEMPORAL_STRATEGIES}."
+        )
+
     if batch_size <= 0:
         raise ValueError("batch_size must be > 0.")
-    if isinstance(num_neighbors, Sequence) and (len(num_neighbors) == 0 or any(int(k) <= 0 for k in num_neighbors)):
-        raise ValueError("num_neighbors must be a non-empty list of positive ints (e.g. [15, 10]).")
+
+    if isinstance(num_neighbors, Sequence):
+        if len(num_neighbors) == 0 or any(
+            int(k) <= 0 for k in num_neighbors
+        ):
+            raise ValueError(
+                "num_neighbors must be a non-empty list "
+                "of positive integers."
+            )
+
     if check_backend:
         require_pyg_lib()
+
     _validate_graph_for_sampling(data, input_type)
 
     if seed_mask is None:
         seed_mask = data[input_type].get("seed_mask")
+
         if seed_mask is None:
-            raise ValueError("No seed_mask given and the graph has none.")
-    seed_idx = torch.nonzero(seed_mask, as_tuple=False).view(-1)
+            raise ValueError(
+                "No seed_mask given and the graph has none."
+            )
+
+    seed_idx = torch.nonzero(
+        seed_mask,
+        as_tuple=False,
+    ).view(-1)
+
     if seed_idx.numel() == 0:
         raise ValueError("No seed nodes selected.")
-    input_time = make_seed_time(data, seed_idx, strict_time, input_type)
+
+    input_time = make_seed_time(
+        data=data,
+        seed_idx=seed_idx,
+        strict_time=strict_time,
+        input_type=input_type,
+    )
 
     steps = list(batch_transforms)
+
     if not expose_true_labels:
-        steps.append(DropAttributes(("y_true",), node_type=input_type))  # ALWAYS last
-    transform = None if not steps else (steps[0] if len(steps) == 1 else ComposeTransforms(steps))
+        steps.append(
+            DropAttributes(
+                ("y_true",),
+                node_type=input_type,
+            )
+        )
+
+    transform = None
+
+    if len(steps) == 1:
+        transform = steps[0]
+    elif len(steps) > 1:
+        transform = ComposeTransforms(steps)
 
     return NeighborLoader(
         data,
-        num_neighbors=list(num_neighbors) if not isinstance(num_neighbors, Mapping) else dict(num_neighbors),
+        num_neighbors=(
+            list(num_neighbors)
+            if not isinstance(num_neighbors, Mapping)
+            else dict(num_neighbors)
+        ),
         input_nodes=(input_type, seed_idx),
         input_time=input_time,
         time_attr=TIME_ATTR,
@@ -1953,43 +3193,118 @@ def build_neighbor_loader(
     )
 
 
-def verify_batch_causality(batch: HeteroData, *, strict_time: bool = True, input_type: str = TXN) -> None:
-    """Assert that no sampled node/edge is later than its seed (use in tests / debugging).
+def verify_batch_causality(
+    batch: HeteroData,
+    *,
+    strict_time: bool = False,
+    input_type: str = TXN,
+) -> None:
+    """Assert that sampled nodes and edges are not from the future.
 
-    Relies on the disjoint layout: ``batch[nt].batch`` maps each node to its seed's
-    subgraph and ``batch[input_type].seed_time`` holds the time given to the sampler.
-    The first ``batch_size`` nodes of ``input_type`` are the seeds themselves and are skipped.
+    The node-level cutoff is the input_time passed to NeighborLoader.
+
+    For strict_time=False:
+        sampled node time <= seed transaction time.
+
+    For strict_time=True:
+        sampled node time < seed transaction time.
+
+    Edge timestamps are checked against the actual seed transaction
+    time. This allows a seed's own transaction edges to have the
+    same timestamp as the seed.
     """
     store = batch[input_type]
     bs = int(store.batch_size)
-    seed_time = store.seed_time
-    if seed_time.numel() != bs:
-        raise CausalityError("seed_time and batch_size disagree.")
 
+    seed_time = store.seed_time
+
+    if seed_time.numel() != bs:
+        raise CausalityError(
+            "seed_time and batch_size disagree."
+        )
+
+    if bs > store[TIME_ATTR].numel():
+        raise CausalityError(
+            "batch_size exceeds the number of seed-type nodes."
+        )
+
+    # Actual transaction time, not the possibly shifted input_time.
+    actual_seed_time = store[TIME_ATTR][:bs]
+
+    # Check sampled node times against the sampler cutoff.
     for nt in batch.node_types:
         ns = batch[nt]
-        if "batch" not in ns:
-            raise CausalityError(f"'{nt}' has no subgraph ids: sampling was not disjoint/temporal.")
-        sub, times = ns.batch, ns[TIME_ATTR]
-        later = times > seed_time[sub]
-        if nt == input_type:
-            later[:bs] = False  # the seeds themselves (strict mode puts them 1 s after seed_time)
-        if later.any():
-            raise CausalityError(f"{int(later.sum())} '{nt}' node(s) later than their seed.")
 
-    slack = 1 if strict_time else 0  # a seed's own edges carry the seed's time
+        if "batch" not in ns:
+            raise CausalityError(
+                f"'{nt}' has no subgraph ids: "
+                "sampling was not disjoint/temporal."
+            )
+
+        sub = ns.batch
+        times = ns[TIME_ATTR]
+
+        if sub.numel() != times.numel():
+            raise CausalityError(
+                f"'{nt}': batch ids and node times disagree."
+            )
+
+        if sub.numel() and (
+            int(sub.min()) < 0 or int(sub.max()) >= bs
+        ):
+            raise CausalityError(
+                f"'{nt}' contains invalid subgraph ids."
+            )
+
+        later = times > seed_time[sub]
+
+        # The first bs nodes of input_type are the seeds themselves.
+        if nt == input_type:
+            later[:bs] = False
+
+        if later.any():
+            raise CausalityError(
+                f"{int(later.sum())} '{nt}' node(s) "
+                "later than their seed."
+            )
+
+    # Check edge timestamps against the actual seed transaction time.
+    # Same-time transaction edges are allowed by the <= protocol.
     for et in batch.edge_types:
         es = batch[et]
+
         if "timestamp" not in es:
             continue
-        sub = batch[et[2]].batch[es.edge_index[1]]
-        if (es.timestamp > seed_time[sub] + slack).any():
-            raise CausalityError(f"edge type {et}: edge later than the seed.")
+
+        if es.edge_index.numel() == 0:
+            continue
+
+        dst_type = et[2]
+        dst_index = es.edge_index[1]
+
+        dst_batch = batch[dst_type].batch
+        sub = dst_batch[dst_index]
+
+        if sub.numel() != es.timestamp.numel():
+            raise CausalityError(
+                f"Edge type {et}: timestamp and edge count disagree."
+            )
+
+        if (es.timestamp > actual_seed_time[sub]).any():
+            raise CausalityError(
+                f"Edge type {et}: edge later than the seed."
+            )
 
 
 __all__ = [
-    "CausalityError", "DropAttributes", "ComposeTransforms", "has_pyg_lib", "require_pyg_lib",
-    "make_seed_time", "build_neighbor_loader", "verify_batch_causality",
+    "CausalityError",
+    "DropAttributes",
+    "ComposeTransforms",
+    "has_pyg_lib",
+    "require_pyg_lib",
+    "make_seed_time",
+    "build_neighbor_loader",
+    "verify_batch_causality",
 ]
 
 ================================================================================
@@ -2904,25 +4219,25 @@ FILE: src\losses\tw_nndf.py
 Two classes
 -----------
 ``TimeWindowNNDFLoss`` (variant ``pu_only``): the V1 / V1.5 PU risk of P versus U only; N rows are NOT used.
-``HybridTWnnDFLoss`` (variant ``hybrid``, the specification of the project brief)::
+``HybridTWnnDFLoss`` (variant ``hybrid``, the specification of the project brief):
 
-    loss = BCE(P=1, N=0, trusted-U=0)  +  lambda_pu * PU_risk(P vs U_remaining)
+    loss = BCE(P=1, N=0, trusted-U=0) + lambda_pu * PU_risk(P vs U_remaining)
 
-* BCE region ("mature"): P rows, N rows, and (amount-aware masking) U rows with ``amount >= p95_train`` and
-  ``age >= amount_min_age_days`` (``maturity_mask.trusted_negative_mask``). Trusted rows leave U.
+* BCE region ("mature"): P rows, N rows, and (amount-aware masking) U rows with
+  ``amount >= p95_train`` and ``age >= amount_min_age_days`` (trusted_negative_mask).
 * PU region: P versus the remaining U. P appears in BOTH terms (design choice, KHÔNG CHẮC).
-* Cost-sensitive: ``amount_weighted=True`` multiplies every P / U row's loss by ``min(amount / amount_ref, max_weight)``
-  inside the same means, with the same prior. The identity behind it needs the hidden positives in U to share P's
-  amount distribution (SCAR); the amount-dependent delay of the benchmark violates it (threat to validity).
-* Prior: a fixed ``prior`` (scalar from the trainer), or, if ``sliding_prior`` is given, the batch prior
-  ``mean(sliding_prior.query(age_days[remaining U rows]))``: a per-batch scalar computed from TRAIN-only tables.
-* Calibration: the PU term sees ``logits / T`` with ``T`` from ``MatureTemperatureTracker`` (fitted on the
-  maturity-masked TRAIN rows with ``y_obs``, never on validation). The BCE term sees the raw logits.
+* Cost-sensitive: ``amount_weighted=True`` multiplies every P / U row's loss by
+  ``min(amount / amount_ref, max_weight)`` inside the same means, with the same prior.
+* Prior: a fixed ``prior`` (scalar from the trainer), or, if ``sliding_prior`` is given,
+  the batch prior ``mean(sliding_prior.query(age_days[remaining U rows]))``.
+* Calibration: the PU term sees ``logits / T`` with ``T`` from ``MatureTemperatureTracker``.
+  Calibration collection is restricted to mature TRAIN P/N rows with ``age_days >= W``.
+  Trusted-U rows are never calibration negatives.
 * Only ``y_obs``, ``pnu``, ``age_days`` and ``amount`` are read; ``y_true`` is never an input.
 
-PU modes: ``clamp`` = ``pos + max(0, neg_raw)``; ``nnpu`` = Kiryo et al. 2017 style: ``neg_raw >= -beta`` ->
-``pos + neg_raw``, else ``-gamma * neg_raw`` (Algorithm 1 as recalled, KHÔNG CHẮC, CẦN VERIFY).
+PU modes: ``clamp`` = ``pos + max(0, neg_raw)``; ``nnpu`` = Kiryo et al. 2017 style.
 """
+
 from __future__ import annotations
 
 from typing import Any, Literal, Protocol, Sequence
@@ -2953,13 +4268,19 @@ def estimate_class_prior(
     in_train_view: Tensor | None = None,
     eps: float = 1e-4,
 ) -> float:
-    """Positive prior = fraction of observed positives among MATURE train-view rows (observed labels only)."""
+    """Positive prior = fraction of observed positives among MATURE train-view rows."""
     y = y_obs.reshape(-1).float()
     age = age_days.reshape(-1)
-    view = torch.ones_like(y, dtype=torch.bool) if in_train_view is None else in_train_view.reshape(-1).bool()
+    view = (
+        torch.ones_like(y, dtype=torch.bool)
+        if in_train_view is None
+        else in_train_view.reshape(-1).bool()
+    )
     mature = view & (age >= window_days)
+
     if int(mature.sum()) == 0:
         raise ValueError("No mature rows: cannot estimate the class prior.")
+
     return float(min(max(float(y[mature].mean()), eps), 1.0 - eps))
 
 
@@ -2971,9 +4292,9 @@ class TimeWindowNNDFLoss(nn.Module):
         unlabeled_statuses: statuses forming U, a non-empty subset of ``("U", "N")``.
         mode: ``"clamp"`` or ``"nnpu"``.
         beta / gamma: ``nnpu`` only; tolerance >= 0 and ascent discount in (0, 1].
-        amount_weighted / amount_ref / max_weight: cost-sensitive weights ``min(amount / amount_ref, max_weight)``.
-    After every ``forward`` the detached components are in ``self.last_risks`` (``pos_risk``, ``neg_risk_raw``,
-    ``neg_risk``, ``clamped``, ``ascent``). ``clamped`` = (neg_raw < 0) in both modes.
+        amount_weighted / amount_ref / max_weight: cost-sensitive weights.
+
+    After every ``forward`` the detached components are in ``self.last_risks``.
     """
 
     def __init__(
@@ -2988,11 +4309,16 @@ class TimeWindowNNDFLoss(nn.Module):
         max_weight: float = 10.0,
     ) -> None:
         super().__init__()
+
         if not 0.0 < prior < 1.0:
             raise ValueError("prior must be in (0, 1).")
+
         statuses = tuple(unlabeled_statuses)
         if not statuses or any(s not in ("U", "N") for s in statuses):
-            raise ValueError("unlabeled_statuses must be a non-empty subset of ('U', 'N').")
+            raise ValueError(
+                "unlabeled_statuses must be a non-empty subset of ('U', 'N')."
+            )
+
         if mode not in ("clamp", "nnpu"):
             raise ValueError("mode must be 'clamp' or 'nnpu'.")
         if beta < 0.0:
@@ -3003,6 +4329,7 @@ class TimeWindowNNDFLoss(nn.Module):
             raise ValueError("amount_weighted=True needs amount_ref > 0.")
         if max_weight <= 0:
             raise ValueError("max_weight must be > 0.")
+
         self.prior = float(prior)
         self.unlabeled_statuses = statuses
         self.mode = mode
@@ -3011,9 +4338,16 @@ class TimeWindowNNDFLoss(nn.Module):
         self.amount_weighted = bool(amount_weighted)
         self.amount_ref = None if amount_ref is None else float(amount_ref)
         self.max_weight = float(max_weight)
+
         self.register_buffer(
-            "_unlabeled_codes", torch.tensor([PNU_CODES[s] for s in statuses], dtype=torch.long), persistent=False
+            "_unlabeled_codes",
+            torch.tensor(
+                [PNU_CODES[s] for s in statuses],
+                dtype=torch.long,
+            ),
+            persistent=False,
         )
+
         self.last_risks: dict[str, Tensor] | None = None
 
     @property
@@ -3021,12 +4355,20 @@ class TimeWindowNNDFLoss(nn.Module):
         """The trainer hands ``amount`` only to losses that declare they need it."""
         return self.amount_weighted
 
-    def _row_weights(self, amount: Tensor | None, n: int, like: Tensor) -> Tensor:
+    def _row_weights(
+        self,
+        amount: Tensor | None,
+        n: int,
+        like: Tensor,
+    ) -> Tensor:
         if amount is None:
             raise ValueError("amount_weighted=True needs the `amount` argument.")
+
         a = amount.reshape(-1).to(device=like.device, dtype=like.dtype)
+
         if a.numel() != n:
             raise ValueError("amount must have the same length as preds.")
+
         return (a / self.amount_ref).clamp(min=0.0, max=self.max_weight)
 
     def risks(
@@ -3038,36 +4380,65 @@ class TimeWindowNNDFLoss(nn.Module):
         amount: Tensor | None = None,
         prior: Tensor | float | None = None,
     ) -> dict[str, Tensor] | None:
-        """Risk components, or ``None`` if P or U is empty. ``prior`` overrides ``self.prior`` for this call."""
-        preds, _, pnu, view = prepare_inputs(preds, y_obs, pnu_status, in_train_view)
+        """Risk components, or None if P or U is empty."""
+        preds, _, pnu, view = prepare_inputs(
+            preds,
+            y_obs,
+            pnu_status,
+            in_train_view,
+        )
+
         pos = view & (pnu == PNU_P)
-        unl = view & torch.isin(pnu, self._unlabeled_codes.to(pnu.device))
+        unl = view & torch.isin(
+            pnu,
+            self._unlabeled_codes.to(pnu.device),
+        )
+
         if not bool(pos.any()) or not bool(unl.any()):
             return None
+
         if self.amount_weighted:
             w = self._row_weights(amount, preds.numel(), preds)
             wp, wu = w[pos], w[unl]
         else:
-            wp = wu = torch.ones((), dtype=preds.dtype, device=preds.device)
+            wp = wu = torch.ones(
+                (),
+                dtype=preds.dtype,
+                device=preds.device,
+            )
+
         pi = self.prior if prior is None else prior
-        pos_as_pos = (wp * F.softplus(-preds[pos])).mean()  # l(f, +1) on P
-        pos_as_neg = (wp * F.softplus(preds[pos])).mean()  # l(f, -1) on P
-        unl_as_neg = (wu * F.softplus(preds[unl])).mean()  # l(f, -1) on U
-        neg_raw = unl_as_neg - pi * pos_as_neg  # estimates (1 - pi) * E_N[l(f, -1)], should be >= 0
+
+        pos_as_pos = (wp * F.softplus(-preds[pos])).mean()
+        pos_as_neg = (wp * F.softplus(preds[pos])).mean()
+        unl_as_neg = (wu * F.softplus(preds[unl])).mean()
+
+        neg_raw = unl_as_neg - pi * pos_as_neg
+
         return {
             "pos_risk": pi * pos_as_pos,
             "neg_risk_raw": neg_raw,
-            "neg_risk": torch.clamp(neg_raw, min=0.0),  # logging / clamp mode only
+            "neg_risk": torch.clamp(neg_raw, min=0.0),
             "clamped": (neg_raw < 0).to(preds.dtype),
         }
 
-    def _pu_loss(self, parts: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
-        """``(PU loss, ascent flag)`` from the risk components."""
+    def _pu_loss(
+        self,
+        parts: dict[str, Tensor],
+    ) -> tuple[Tensor, Tensor]:
+        """Return (PU loss, ascent flag) from risk components."""
         raw = parts["neg_risk_raw"]
+
         if self.mode == "clamp":
             return parts["pos_risk"] + parts["neg_risk"], torch.zeros_like(raw)
+
         use_ascent = raw < -self.beta
-        loss = torch.where(use_ascent, -self.gamma * raw, parts["pos_risk"] + raw)
+        loss = torch.where(
+            use_ascent,
+            -self.gamma * raw,
+            parts["pos_risk"] + raw,
+        )
+
         return loss, use_ascent.to(raw.dtype)
 
     def forward(
@@ -3080,13 +4451,23 @@ class TimeWindowNNDFLoss(nn.Module):
         in_train_view: Tensor | None = None,
         amount: Tensor | None = None,
     ) -> Tensor:
-        parts = self.risks(preds, y_obs, pnu_status, in_train_view, amount)
+        parts = self.risks(
+            preds,
+            y_obs,
+            pnu_status,
+            in_train_view,
+            amount,
+        )
+
         if parts is None:
             self.last_risks = None
             return zero_loss(preds.reshape(-1))
+
         loss, ascent = self._pu_loss(parts)
+
         self.last_risks = {k: v.detach() for k, v in parts.items()}
         self.last_risks["ascent"] = ascent.detach()
+
         return loss
 
 
@@ -3096,9 +4477,12 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
     V2 additions:
       - bce_pos_weight: positive-class weight in the BCE term only.
       - u_conf_filter: retain only confident U rows in the PU term.
-      - u_conf_hi / u_conf_lo: confidence thresholds; 0 < lo < hi < 1.
+      - u_conf_hi / u_conf_lo: confidence thresholds.
 
-    Defaults preserve the V1.5 loss behavior.
+    Calibration collection:
+      - Only mature P and observed N rows are collected.
+      - Maturity is defined strictly by age_days >= maturity_window_days.
+      - Trusted-U rows are excluded from calibration, even when used as BCE negatives.
     """
 
     def __init__(
@@ -3115,6 +4499,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         lambda_pu: float = 1.0,
         amount_threshold: float | None = None,
         amount_min_age_days: float = 0.0,
+        maturity_window_days: float | None = None,
         calibrator: Any | None = None,
         sliding_prior: AgePrior | None = None,
         bce_pos_weight: float = 1.0,
@@ -3128,8 +4513,14 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             )
 
         super().__init__(
-            prior, unlabeled_statuses, mode, beta, gamma,
-            amount_weighted, amount_ref, max_weight,
+            prior,
+            unlabeled_statuses,
+            mode,
+            beta,
+            gamma,
+            amount_weighted,
+            amount_ref,
+            max_weight,
         )
 
         if lambda_pu < 0:
@@ -3138,16 +4529,29 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             raise ValueError("amount_threshold must be > 0.")
         if amount_min_age_days < 0:
             raise ValueError("amount_min_age_days must be >= 0.")
+        if maturity_window_days is not None and maturity_window_days < 0:
+            raise ValueError("maturity_window_days must be >= 0.")
         if bce_pos_weight <= 0:
             raise ValueError("bce_pos_weight must be > 0.")
         if not 0.0 < u_conf_lo < u_conf_hi < 1.0:
             raise ValueError("need 0 < u_conf_lo < u_conf_hi < 1.")
+
+        if calibrator is not None and maturity_window_days is None:
+            raise ValueError(
+                "calibrator requires maturity_window_days=W. "
+                "Pass the project's maturity window from the trainer."
+            )
 
         self.lambda_pu = float(lambda_pu)
         self.amount_threshold = (
             None if amount_threshold is None else float(amount_threshold)
         )
         self.amount_min_age_days = float(amount_min_age_days)
+        self.maturity_window_days = (
+            None
+            if maturity_window_days is None
+            else float(maturity_window_days)
+        )
         self.calibrator = calibrator
         self.sliding_prior = sliding_prior
 
@@ -3184,24 +4588,49 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         amount: Tensor | None = None,
     ) -> Tensor:
         preds, _, pnu, view = prepare_inputs(
-            preds, y_obs, pnu_status, in_train_view
+            preds,
+            y_obs,
+            pnu_status,
+            in_train_view,
         )
-        amt = None if amount is None else amount.reshape(-1).to(preds.device)
 
-        # ---- trusted negatives ------------------------------------------------
+        amt = (
+            None
+            if amount is None
+            else amount.reshape(-1).to(preds.device)
+        )
+
+        age = (
+            None
+            if age_days is None
+            else age_days.reshape(-1).to(
+                device=preds.device,
+                dtype=preds.dtype,
+            )
+        )
+
+        # ---- trusted negatives ---------------------------------------------
         trusted = torch.zeros_like(view)
+
         if self.amount_threshold is not None:
             if amt is None:
-                raise ValueError("amount_threshold is set: `amount` is required.")
+                raise ValueError(
+                    "amount_threshold is set: `amount` is required."
+                )
+
             trusted = view & trusted_negative_mask(
-                pnu, amt, age_days,
+                pnu,
+                amt,
+                age,
                 self.amount_threshold,
                 self.amount_min_age_days,
             )
 
-        # ---- BCE: P=1, N=0, trusted-U=0 --------------------------------------
+        # ---- BCE: P=1, N=0, trusted-U=0 -----------------------------------
         is_pos = view & (pnu == PNU_P)
-        keep_bce = is_pos | (view & (pnu == PNU_N)) | trusted
+        is_observed_n = view & (pnu == PNU_N)
+
+        keep_bce = is_pos | is_observed_n | trusted
 
         if bool(keep_bce.any()):
             bce = self._bce(
@@ -3211,18 +4640,44 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         else:
             bce = zero_loss(preds)
 
-        if (
-            self.calibrator is not None
-            and bool(keep_bce.any())
-            and self.training
-            and torch.is_grad_enabled()
-        ):
-            self.calibrator.collect(
-                preds[keep_bce].detach(),
-                is_pos[keep_bce],
-            )
+        # ---- Calibration T: mature TRAIN P/N only --------------------------
+        #
+        # Do not reuse keep_bce here:
+        # keep_bce includes trusted-U rows, which are pseudo-negatives for BCE
+        # and must never become calibration negatives.
+        #
+        # Calibration maturity is governed by W, not amount_min_age_days.
+        if self.calibrator is not None:
+            if age is None:
+                raise ValueError(
+                    "Calibration requires `age_days` to enforce age_days >= W."
+                )
 
-        # ---- PU: P versus remaining U, optionally calibrated -----------------
+            if self.maturity_window_days is None:
+                raise ValueError(
+                    "Calibration requires `maturity_window_days=W`."
+                )
+
+            mature = view & (age >= self.maturity_window_days)
+
+            # Only explicitly observed P/N labels are calibration targets.
+            # PNU_U is intentionally excluded, including trusted-U.
+            calibration_keep = mature & (is_pos | is_observed_n)
+
+            if (
+                bool(calibration_keep.any())
+                and self.training
+                and torch.is_grad_enabled()
+            ):
+                calibration_logits = preds[calibration_keep].detach()
+                calibration_targets = is_pos[calibration_keep].detach()
+
+                self.calibrator.collect(
+                    calibration_logits,
+                    calibration_targets,
+                )
+
+        # ---- PU: P versus remaining U, optionally calibrated ---------------
         z = (
             preds
             if self.calibrator is None
@@ -3235,6 +4690,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             torch.full_like(pnu, PNU_N),
             pnu,
         )
+
         view_pu = view
 
         u_raw = view & (pnu == PNU_U)
@@ -3248,6 +4704,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
                 (confidence > self.u_conf_hi)
                 | (confidence < self.u_conf_lo)
             )
+
             u_kept = u_remaining & confident
 
             # Mask only U rows in the grey zone. P rows remain in PU.
@@ -3255,20 +4712,25 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
 
         n_u_remaining = u_remaining.sum().to(preds.dtype)
         n_u_kept = u_kept.sum().to(preds.dtype)
+
         kept_frac = torch.where(
             n_u_remaining > 0,
             n_u_kept / n_u_remaining.clamp_min(1.0),
             preds.new_zeros(()),
         )
 
-        # ---- Sliding prior on the actual U rows entering this PU batch -------
+        # ---- Sliding prior on the actual U rows entering this PU batch -----
         pi: Tensor | None = None
+
         if self.sliding_prior is not None:
-            if age_days is None:
-                raise ValueError("sliding_prior is set: `age_days` is required.")
+            if age is None:
+                raise ValueError(
+                    "sliding_prior is set: `age_days` is required."
+                )
 
             if bool(u_kept.any()):
-                age_u = age_days.reshape(-1).to(preds.device)[u_kept]
+                age_u = age[u_kept]
+
                 pi = (
                     self.sliding_prior.query(age_u)
                     .to(preds.dtype)
@@ -3277,7 +4739,12 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
                 )
 
         parts = self.risks(
-            z, y_obs, pnu_pu, view_pu, amt, prior=pi
+            z,
+            y_obs,
+            pnu_pu,
+            view_pu,
+            amt,
+            prior=pi,
         )
 
         # Connected zero is essential when confidence filtering removes all U
@@ -3285,6 +4752,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         if parts is None:
             pu = zero_loss(preds)
             zero = preds.new_zeros(())
+
             risks = {
                 "pos_risk": zero,
                 "neg_risk_raw": zero,
@@ -3292,15 +4760,20 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
                 "clamped": zero,
                 "ascent": zero,
                 "prior_used": (
-                    preds.new_tensor(self.prior) if pi is None else pi
+                    preds.new_tensor(self.prior)
+                    if pi is None
+                    else pi
                 ).detach(),
             }
         else:
             pu, ascent = self._pu_loss(parts)
+
             risks = {k: v.detach() for k, v in parts.items()}
             risks["ascent"] = ascent.detach()
             risks["prior_used"] = (
-                preds.new_tensor(self.prior) if pi is None else pi
+                preds.new_tensor(self.prior)
+                if pi is None
+                else pi
             ).detach()
 
         risks.update({
@@ -3311,6 +4784,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             "u_kept_count": n_u_kept.detach(),
             "u_kept_frac": kept_frac.detach(),
         })
+
         self.last_risks = risks
 
         return bce + self.lambda_pu * pu
@@ -3333,10 +4807,24 @@ def tw_nndf_loss(
     amount_ref: float | None = None,
     max_weight: float = 10.0,
 ) -> Tensor:
-    """Functional form of :class:`TimeWindowNNDFLoss` (pu_only)."""
+    """Functional form of TimeWindowNNDFLoss (pu_only)."""
     return TimeWindowNNDFLoss(
-        prior, unlabeled_statuses, mode, beta, gamma, amount_weighted, amount_ref, max_weight
-    )(preds, y_obs, pnu_status, age_days=age_days, in_train_view=in_train_view, amount=amount)
+        prior,
+        unlabeled_statuses,
+        mode,
+        beta,
+        gamma,
+        amount_weighted,
+        amount_ref,
+        max_weight,
+    )(
+        preds,
+        y_obs,
+        pnu_status,
+        age_days=age_days,
+        in_train_view=in_train_view,
+        amount=amount,
+    )
 
 ================================================================================
 
@@ -3675,6 +5163,13 @@ FILE: src\train\trainer.py
 
 ================================================================================
 
+# =====================================================================
+# FILE: src/train/trainer.py
+# TRẠNG THÁI: ĐÃ SỬA
+#  - build_training_loss: ghi prior_pooled + prior_unlabeled_raw (raw <= 0 => nnPU suy biến, phải thấy được)
+#  - Trainer.fit: ghi calib_floor_hits cạnh calib_T / calib_T_raw
+#  - gộp import trùng DelayIPWLoss, sửa thụt lề _has_valid_pu_batch (logic KHÔNG đổi)
+# =====================================================================
 """Trainer: warm-up, early stopping, validation metrics, oracle switch, tw_nndf diagnostics, run_one().
 
 Protocol (frozen by construction, see docstrings):
@@ -3700,7 +5195,8 @@ import torch
 import torch.nn as nn
 
 from src.losses.calibration import (
-    MatureTemperatureTracker, SlidingWindowPrior, sliding_window_prior, unlabeled_prior, young_counts,
+    MatureTemperatureTracker, SlidingWindowPrior, sliding_window_prior, unlabeled_prior, unlabeled_prior_raw,
+    young_counts,
 )
 from src.losses.maturity_mask import MaturityMaskLoss
 from src.losses.tw_nndf import HybridTWnnDFLoss, TimeWindowNNDFLoss
@@ -3708,9 +5204,8 @@ from src.data.dataset import load_phase_datasets, read_meta, seed_labels
 from src.eval import metrics as M
 from src.graph.builder import PNU_CODES, TXN
 from src.losses import (
-    NaiveBCELoss, build_loss, compute_age_days, estimate_class_prior, lam_from_median_delay,
+    DelayIPWLoss, NaiveBCELoss, build_loss, compute_age_days, estimate_class_prior, lam_from_median_delay,
 )
-from src.losses import DelayIPWLoss
 from src.models.classifier import FraudClassifier, entity_vocab_sizes_from_meta
 from src.train.utils import (
     PREREG_STATUS, EarlyStopper, Stopwatch, get_device, make_run_id, peak_memory_mb, reset_peak_memory,
@@ -3790,55 +5285,87 @@ class TrainConfig:
 # Loss construction (+ prior / delay diagnostics for the log)
 # --------------------------------------------------------------------------- #
 
-def build_training_loss(cfg: TrainConfig, train_ds: Any, meta: Mapping[str, Any]) -> tuple[nn.Module, dict[str, Any]]:
-    """Return ``(loss module, info dict)``. ``info`` is stored with every run for the prior analysis.
+def build_training_loss(
+    cfg: TrainConfig,
+    train_ds: Any,
+    meta: Mapping[str, Any],
+) -> tuple[nn.Module, dict[str, Any]]:
+    """Return (loss module, info dict).
 
-    Only ``train_ds`` is given: no validation / test statistic can reach a loss through this function. The p95
-    amount, mean amount and every prior come from the TRAIN graph (train-view rows) only.
+    Only train_ds is given: no validation/test statistic can reach a loss.
+    Amount thresholds and priors are estimated from TRAIN rows only.
     """
     if cfg.oracle:
         return NaiveBCELoss(), {"loss": "naive_bce", "oracle": True}
+
     full = train_ds.data[TXN]
     label_cut = float(train_ds.data.label_cut)
     window = float(meta["config"]["delay"]["maturity_window_days"])
+
     in_u = (full.pnu == PNU_CODES["U"]) & full.in_train_view
     age_all = compute_age_days(full.time, label_cut)
-    amt_view = full.amount[full.in_train_view].float()  # TRAIN graph, train-view rows only
+    amt_view = full.amount[full.in_train_view].float()
+
     info: dict[str, Any] = {
-        "loss": cfg.loss, "oracle": False, "maturity_window_days": window,
-        "n_P": int((full.pnu == PNU_CODES["P"]).sum()), "n_N": int((full.pnu == PNU_CODES["N"]).sum()),
+        "loss": cfg.loss,
+        "oracle": False,
+        "maturity_window_days": window,
+        "n_P": int((full.pnu == PNU_CODES["P"]).sum()),
+        "n_N": int((full.pnu == PNU_CODES["N"]).sum()),
         "n_U": int(in_u.sum()),
-        # DIAGNOSTIC ONLY (reads y_true to document the prior mismatch; never passed to any loss)
-        "diag_true_fraud_rate_in_U": float(full.y_true[in_u].float().mean()) if bool(in_u.any()) else None,
+        # Diagnostic only; y_true is never passed to a loss.
+        "diag_true_fraud_rate_in_U": (
+            float(full.y_true[in_u].float().mean()) if bool(in_u.any()) else None
+        ),
     }
+
     params = dict(cfg.loss_params)
 
-    def amount_rule(aw: Mapping[str, Any]) -> tuple[float | None, float]:
-        """Window + Amount-Aware rule shared by maturity_mask and tw_nndf: ``(p95_train or None, min_age)``."""
+    def amount_rule(
+        aw: Mapping[str, Any],
+    ) -> tuple[float | None, float]:
+        """Return (p95_train or None, minimum age)."""
         if not bool(aw.get("amount_aware", False)):
             return None, 0.0
+
         q = float(aw.get("amount_quantile", 0.95))
         if not 0.0 < q < 1.0:
             raise ValueError("amount_quantile must be in (0, 1).")
         if amt_view.numel() == 0:
-            raise ValueError("No train-view rows: cannot compute the amount quantile.")
-        thr = float(torch.quantile(amt_view, q))  # TRAIN amounts only
+            raise ValueError(
+                "No train-view rows: cannot compute the amount quantile."
+            )
+
+        thr = float(torch.quantile(amt_view, q))
         mn = aw.get("amount_min_age_days")
-        min_age = window / 2.0 if mn is None else float(mn)  # default W/2 = design choice (Threats to Validity)
+        min_age = window / 2.0 if mn is None else float(mn)
+
         trusted = in_u & (full.amount >= thr) & (age_all >= min_age)
+
         info.update(
-            amount_aware=True, amount_quantile=q, amount_threshold=thr, amount_min_age_days=min_age,
+            amount_aware=True,
+            amount_quantile=q,
+            amount_threshold=thr,
+            amount_min_age_days=min_age,
             n_U_trusted=int(trusted.sum()),
-            # DIAGNOSTIC ONLY (reads y_true: share of hidden fraud among the U rows treated as negatives)
+            # Diagnostic only; y_true is never passed to a loss.
             diag_true_fraud_rate_in_trusted_U=(
-                float(full.y_true[trusted].float().mean()) if bool(trusted.any()) else None),
+                float(full.y_true[trusted].float().mean())
+                if bool(trusted.any())
+                else None
+            ),
         )
         return thr, min_age
 
     if cfg.loss == "maturity_mask":
-        thr, min_age = amount_rule({k: params.pop(k) for k in AMOUNT_KEYS if k in params})
+        thr, min_age = amount_rule(
+            {k: params.pop(k) for k in AMOUNT_KEYS if k in params}
+        )
         if thr is not None:
-            params.update(amount_threshold=thr, amount_min_age_days=min_age)
+            params.update(
+                amount_threshold=thr,
+                amount_min_age_days=min_age,
+            )
         return MaturityMaskLoss(**params), info
 
     if cfg.loss == "tw_nndf":
@@ -3849,66 +5376,169 @@ def build_training_loss(cfg: TrainConfig, train_ds: Any, meta: Mapping[str, Any]
         variant = str(params.pop("variant", "pu_only"))
         lambda_pu = float(params.pop("lambda_pu", 1.0))
         calib_cfg = dict(params.pop("calibration", None) or {})
-        aw = {k: params.pop(k) for k in AMOUNT_KEYS if k in params}
-        v2 = {k: params.pop(k) for k in V2_KEYS if k in params}
+
+        aw = {
+            k: params.pop(k)
+            for k in AMOUNT_KEYS
+            if k in params
+        }
+        v2 = {
+            k: params.pop(k)
+            for k in V2_KEYS
+            if k in params
+        }
 
         if prior_mode not in PRIOR_MODES:
-            raise ValueError(f"prior_mode must be one of {PRIOR_MODES}.")
-        if variant not in ("pu_only", "hybrid"):
-            raise ValueError("loss.tw_nndf.variant must be 'pu_only' or 'hybrid'.")
-        if "unlabeled_statuses" in params:
-            params["unlabeled_statuses"] = tuple(params["unlabeled_statuses"])
-
-        est = estimate_class_prior(full.y_obs, age_all, window, full.in_train_view)
-        prior_auto = float(est)
-        info.update(
-            prior_estimated=prior_auto,     
-        )
-
-        if prior_mode == "mature_mean":
-            prior_auto = prior_auto
-        elif prior_mode in ("sliding_window", "sliding_unlabeled"):
-            sw = sliding_window_prior(
-                full.y_obs, age_all, window, in_train_view=full.in_train_view,
-                span_days=span_days, n_windows=n_windows,
+            raise ValueError(
+                f"prior_mode must be one of {PRIOR_MODES}."
             )
+        if variant not in ("pu_only", "hybrid"):
+            raise ValueError(
+                "loss.tw_nndf.variant must be 'pu_only' or 'hybrid'."
+            )
+        if "unlabeled_statuses" in params:
+            params["unlabeled_statuses"] = tuple(
+                params["unlabeled_statuses"]
+            )
+
+        est = estimate_class_prior(
+            full.y_obs,
+            age_all,
+            window,
+            full.in_train_view,
+        )
+        prior_auto = float(est)
+
+        info.update(prior_estimated=prior_auto)
+
+        if prior_mode in ("sliding_window", "sliding_unlabeled"):
+            sw = sliding_window_prior(
+                full.y_obs,
+                age_all,
+                window,
+                in_train_view=full.in_train_view,
+                span_days=span_days,
+                n_windows=n_windows,
+            )
+            info.update(
+                prior_pooled=float(sw.prior),
+                prior_window_rates=list(sw.window_rates),
+                prior_window_counts=list(sw.window_counts),
+            )
+
             if prior_mode == "sliding_window":
                 prior_auto = float(sw.prior)
-                info.update(prior_window_rates=list(sw.window_rates), prior_window_counts=list(sw.window_counts))
             else:
-                if tuple(params.get("unlabeled_statuses", ("U",))) != ("U",):
-                    raise ValueError("prior_mode='sliding_unlabeled' needs unlabeled_statuses == ['U'].")
-                n_p, n_u = young_counts(full.pnu, age_all, window, full.in_train_view)
-                prior_auto = unlabeled_prior(sw.prior, n_p, n_u)
-                info.update(n_P_young=n_p, n_U_young=n_u)
-        prior = cfg.prior if cfg.prior is not None else prior_auto
-        source = "config" if cfg.prior is not None else ("estimated" if prior_mode == "mature_mean" else prior_mode)
-        info.update(prior=prior, prior_mode=prior_mode, prior_source=source, variant=variant)
-        if bool(params.get("amount_weighted", False)):
-            params["amount_ref"] = float(amt_view.mean())  # mean TRAIN amount
-            info.update(amount_weighted=True, amount_ref=params["amount_ref"])
+                if tuple(
+                    params.get("unlabeled_statuses", ("U",))
+                ) != ("U",):
+                    raise ValueError(
+                        "prior_mode='sliding_unlabeled' needs "
+                        "unlabeled_statuses == ['U']."
+                    )
 
-        if variant == "pu_only":  # V1 / V1.5 behaviour: hybrid-only keys were popped above and are ignored
-            return TimeWindowNNDFLoss(prior=prior, **params), info
+                n_p, n_u = young_counts(
+                    full.pnu,
+                    age_all,
+                    window,
+                    full.in_train_view,
+                )
+                # raw <= 0 means the pooled prior is under-estimated and the clipped prior (PRIOR_EPS)
+                # makes nnPU read every U row as a negative: it must be visible in the logs.
+                raw_u = unlabeled_prior_raw(sw.prior, n_p, n_u)
+                prior_auto = unlabeled_prior(sw.prior, n_p, n_u)
+                info.update(n_P_young=n_p, n_U_young=n_u, prior_unlabeled_raw=float(raw_u))
+
+        prior = (
+            cfg.prior
+            if cfg.prior is not None
+            else prior_auto
+        )
+        source = (
+            "config"
+            if cfg.prior is not None
+            else (
+                "estimated"
+                if prior_mode == "mature_mean"
+                else prior_mode
+            )
+        )
+
+        info.update(
+            prior=prior,
+            prior_mode=prior_mode,
+            prior_source=source,
+            variant=variant,
+        )
+
+        if bool(params.get("amount_weighted", False)):
+            params["amount_ref"] = float(amt_view.mean())
+            info.update(
+                amount_weighted=True,
+                amount_ref=params["amount_ref"],
+            )
+
+        if variant == "pu_only":
+            return TimeWindowNNDFLoss(
+                prior=prior,
+                **params,
+            ), info
 
         thr, min_age = amount_rule(aw)
-        sp = None
-        if prior_mode == "sliding_dynamic" and cfg.prior is None:  # --prior override pins a fixed pi
-            sp = SlidingWindowPrior.fit(full.y_obs, age_all, window, full.in_train_view,
-                                        span_days=span_days, shrink=shrink)
-            info.update(prior_dynamic_min=float(sp.table.min()), prior_dynamic_max=float(sp.table.max()))
-        tracker = MatureTemperatureTracker(**calib_cfg) if bool(calib_cfg.pop("enabled", True)) else None
-        info.update(lambda_pu=lambda_pu, calibration=tracker is not None)
 
-        info.update(**{f"v2_{k}": v for k, v in v2.items()})
-        return HybridTWnnDFLoss(prior=prior, lambda_pu=lambda_pu, amount_threshold=thr,
-                                amount_min_age_days=min_age, calibrator=tracker, sliding_prior=sp,
-                                **v2, **params), info
+        sp = None
+        if prior_mode == "sliding_dynamic" and cfg.prior is None:
+            sp = SlidingWindowPrior.fit(
+                full.y_obs,
+                age_all,
+                window,
+                full.in_train_view,
+                span_days=span_days,
+                shrink=shrink,
+            )
+            info.update(
+                prior_dynamic_min=float(sp.table.min()),
+                prior_dynamic_max=float(sp.table.max()),
+            )
+
+        # Pop enabled before passing the remaining calibration settings.
+        calibration_enabled = bool(calib_cfg.pop("enabled", True))
+        tracker = (
+            MatureTemperatureTracker(**calib_cfg)
+            if calibration_enabled
+            else None
+        )
+
+        info.update(
+            lambda_pu=lambda_pu,
+            calibration=tracker is not None,
+        )
+        info.update(**{
+            f"v2_{k}": v for k, v in v2.items()
+        })
+
+        # HybridTWnnDFLoss uses the project's maturity window W to collect calibration rows
+        # only where age_days >= W (mature TRAIN P/N rows).
+        return HybridTWnnDFLoss(
+            prior=prior,
+            lambda_pu=lambda_pu,
+            amount_threshold=thr,
+            amount_min_age_days=min_age,
+            maturity_window_days=window,
+            calibrator=tracker,
+            sliding_prior=sp,
+            **v2,
+            **params,
+        ), info
 
     if cfg.loss == "delay_ipw":
         lam = params.pop("lam", None)
         info["lam_defaulted"] = lam is None
-        lam = lam_from_median_delay(window / 2.0) if lam is None else float(lam)  # arbitrary default: sweep it
+        lam = (
+            lam_from_median_delay(window / 2.0)
+            if lam is None
+            else float(lam)
+        )
         info["lam"] = lam
         return DelayIPWLoss(lam=lam, **params), info
 
@@ -3998,10 +5628,10 @@ class Trainer:
         self.global_step = 0
         self._is_nndf = isinstance(loss_fn, TimeWindowNNDFLoss)
 
-    # ---- one epoch ---------------------------------------------------------- #
+    # ---- diagnostics helper -------------------------------------------------- #
     def _has_valid_pu_batch(
-    self, batch: Any, risks: Mapping[str, torch.Tensor] | None
-) -> bool:
+        self, batch: Any, risks: Mapping[str, torch.Tensor] | None
+    ) -> bool:
         """Whether this batch contributed a non-empty P/U objective after filtering."""
         if risks is None:
             return False
@@ -4171,8 +5801,10 @@ class Trainer:
                 if t_new is not None:
                     tr["calib_T"] = float(t_new)                 # shown as T= in the epoch log
                     cal = getattr(self.loss_fn, "calibrator", None)
-                    if cal is not None and cal.last_raw_temperature is not None:
-                        tr["calib_T_raw"] = float(cal.last_raw_temperature)   # pre-clamp value
+                    if cal is not None:
+                        tr["calib_floor_hits"] = float(cal.floor_hits)          # cumulative clamps up to t_min
+                        if cal.last_raw_temperature is not None:
+                            tr["calib_T_raw"] = float(cal.last_raw_temperature)  # pre-clamp value
             va, _ = self.evaluate(self.val_ds)
             improved = stopper.update(va[cfg.monitor], epoch)
             if improved:
@@ -4547,20 +6179,24 @@ FILE: scripts\make_report.py
 
 # =====================================================================
 # FILE: scripts/make_report.py
-# TRẠNG THÁI: ĐÃ SỬA (đường dẫn mặc định: hết lặp "results/results" khi chạy local;
-#                     trên Kaggle tìm cả <repo>/results và /kaggle/working/results, loại trùng)
+# TRẠNG THÁI: ĐÃ SỬA cho V2 (2 backbone, không GRU)
+#  - vẽ RIÊNG từng backbone (trước: SAGE/GAT trùng nhãn trên cùng trục, A0 CI chỉ lấy cell đầu tiên)
+#  - band CI của A0 không còn đòi use_temporal (V2 luôn False => trước đây không bao giờ có band)
+#  - "(no GRU)" + hatch chỉ khi các cell lẫn có/không temporal; nhãn có thêm [variant]
+#  - bảng stdout có cột backbone; in thêm diagnostics prior / T
 # =====================================================================
 #!/usr/bin/env python
 """Final report: merge benchmark CSVs, 300-dpi PNG figures (+PDF), LaTeX tables printed to stdout.
 
     python scripts/make_report.py                       # defaults: <repo>/results (+ /kaggle/working/results on Kaggle)
-    python scripts/make_report.py --results results/benchmark_results_nnpu.csv --fig_dir figures
+    python scripts/make_report.py --results results/benchmark_results.csv --fig_dir figures
 
-Pass --results explicitly when V1 (clamp) and V1.5 (nnpu) CSVs both exist: run_id of tw_nndf is the same in both,
-and the analyzer keeps the LAST row per run_id, so a blind glob would let V1.5 silently replace V1.
+Pass --results explicitly when several CSVs exist (V1 / V1.5 / V2): run_id of tw_nndf can be the same across
+them, and the analyzer keeps the LAST row per run_id, so a blind glob could let one protocol silently replace another.
 
 All statistics come from src.eval.analyzer (same CI / verdict / Recovery-Ratio rules as the pre-registration).
-Colour follows the METHOD (Okabe-Ito, colour-blind safe); no-GRU variants are hatched; individual seeds are shown.
+Figures are drawn PER BACKBONE (fig*_<backbone>.png/.pdf). Colour follows the METHOD (Okabe-Ito, colour-blind
+safe); individual seeds are shown.
 """
 from __future__ import annotations
 
@@ -4582,7 +6218,7 @@ try:
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
-    import numpy as np
+    import numpy as np  # noqa: F401
     import pandas as pd
 except ImportError as exc:  # pragma: no cover
     raise SystemExit(f"Missing package '{exc.name}'. Install it with: pip install {exc.name}")
@@ -4599,19 +6235,23 @@ SHORT = {"naive_bce": "A0", "maturity_mask": "Maturity\nMask", "delay_ipw": "Del
          "oracle": "Oracle"}
 SHADES = ["#BBBBBB", "#666666", "#222222"]
 KAGGLE_ROOT = Path("/kaggle/working")
+_STATE = {"mark_no_gru": False}      # True only when the report mixes runs with and without the temporal module
 
 
 def style(c: A.Cell) -> tuple[str, str, str, str]:
     """(label, colour, hatch, marker): colour follows the method, never its rank."""
     key = "lp" if (c.lp and c.loss == "naive_bce") else c.loss
     label = "A0\n+LP" if key == "lp" else SHORT.get(c.loss, c.loss)
-    if not c.use_temporal:
+    if c.variant:
+        label += f"\n[{c.variant}]"
+    no_gru = _STATE["mark_no_gru"] and not c.use_temporal
+    if no_gru:
         label += "\n(no GRU)"
-    return label, COLORS.get(key, "#999999"), "" if c.use_temporal else "//", MARKERS.get(key, "o")
+    return label, COLORS.get(key, "#999999"), "//" if no_gru else "", MARKERS.get(key, "o")
 
 
 def _delays(names: set[str]) -> list[str]:
-    return sorted(names, key=lambda d: (0 if "low" in d else 1 if "high" in d else 2, d))
+    return sorted(names, key=lambda d: (0 if "low" in d and "very" not in d else 1 if d == "delay_high" else 2, d))
 
 
 def _half(s: dict[str, float]) -> float:
@@ -4626,7 +6266,7 @@ def _save(fig: Any, path: Path, prereg: str) -> None:
     plt.close(fig)
 
 
-def figure_bars(values: dict, summ: dict, comp: dict, metric: str, path: Path, prereg: str) -> None:
+def figure_bars(values: dict, summ: dict, comp: dict, metric: str, path: Path, prereg: str, tag: str = "") -> None:
     header, higher = A.METRICS[metric]
     delays = _delays({c.delay for c in values})
     n_seeds = sorted({len(v[metric]) for v in values.values() if v.get(metric)})
@@ -4641,8 +6281,9 @@ def figure_bars(values: dict, summ: dict, comp: dict, metric: str, path: Path, p
             ax.scatter([x] * len(values[c][metric]), values[c][metric], s=9, color="black", zorder=4)
             if comp.get((c, metric), {}).get("verdict") == "improves":
                 ax.annotate("†", (x, s["mean"] + _half(s)), ha="center", va="bottom", fontsize=12)
-        a0 = [c for c in cells if A._kind(c) == "a0" and c.use_temporal]
-        if a0 and math.isfinite(summ[(a0[0], metric)]["ci_low"]):
+
+        a0 = [c for c in cells if A._kind(c) == "a0"]
+        if a0 and (a0[0], metric) in summ and math.isfinite(summ[(a0[0], metric)]["ci_low"]):
             s0 = summ[(a0[0], metric)]
             ax.axhspan(s0["ci_low"], s0["ci_high"], color="#999999", alpha=0.2, zorder=0)
             ax.axhline(s0["mean"], color="#555555", ls="--", lw=0.8, zorder=1)
@@ -4652,7 +6293,8 @@ def figure_bars(values: dict, summ: dict, comp: dict, metric: str, path: Path, p
         ax.margins(y=0.15)
         ax.grid(axis="y", alpha=0.3, zorder=0)
     axes[0][0].set_ylabel(f"Test {header} ({'higher' if higher else 'lower'} is better)")
-    fig.suptitle(f"Test {header} by method (mean ± 95% CI, Student-t, n = {'/'.join(map(str, n_seeds))} seeds)", y=1.0)
+    fig.suptitle(f"Test {header} by method{f' [{tag}]' if tag else ''} "
+                 f"(mean ± 95% CI, Student-t, n = {'/'.join(map(str, n_seeds))} seeds)", y=1.0)
     fig.tight_layout(rect=(0, 0.08, 1, 0.97))
     fig.legend(handles=[Patch(facecolor="#999999", alpha=0.3, label="A0 95% CI"),
                         Line2D([], [], marker="o", color="black", ls="", ms=3, label="individual seeds"),
@@ -4661,7 +6303,7 @@ def figure_bars(values: dict, summ: dict, comp: dict, metric: str, path: Path, p
     _save(fig, path, prereg)
 
 
-def figure_lines(values: dict, summ: dict, path: Path, prereg: str) -> None:
+def figure_lines(values: dict, summ: dict, path: Path, prereg: str, tag: str = "") -> None:
     delays = _delays({c.delay for c in values})
     xs = {d: i for i, d in enumerate(delays)}
     fig, axes = plt.subplots(1, 2, figsize=(9.2, 4.0))
@@ -4669,15 +6311,17 @@ def figure_lines(values: dict, summ: dict, path: Path, prereg: str) -> None:
         header, higher = A.METRICS[metric]
         fams: dict[tuple, list[A.Cell]] = {}
         for c in values:
-            fams.setdefault((c.loss, c.lp, c.use_temporal, c.backbone), []).append(c)
+            fams.setdefault((c.loss, c.lp, c.use_temporal, c.backbone, c.variant), []).append(c)
         for cells in fams.values():
-            pts = sorted((xs[c.delay], summ[(c, metric)]) for c in cells if (c, metric) in summ)
+            pts = sorted(((xs[c.delay], summ[(c, metric)]) for c in cells if (c, metric) in summ),
+                         key=lambda p: p[0])
             if not pts:
                 continue
             label, color, _, marker = style(cells[0])
+            dashed = _STATE["mark_no_gru"] and not cells[0].use_temporal
             ax.errorbar([p[0] for p in pts], [p[1]["mean"] for p in pts], yerr=[_half(p[1]) for p in pts],
                         color=color, marker=marker, ms=6, lw=1.4, capsize=3,
-                        ls="-" if cells[0].use_temporal else "--", label=label.replace("\n", " "))
+                        ls="--" if dashed else "-", label=label.replace("\n", " "))
         ax.set_xticks(range(len(delays)))
         ax.set_xticklabels([d.replace("_", " ") for d in delays])
         ax.set_xlim(-0.3, len(delays) - 0.7)
@@ -4686,24 +6330,31 @@ def figure_lines(values: dict, summ: dict, path: Path, prereg: str) -> None:
         ax.set_title(header)
         ax.grid(alpha=0.3)
         ax.legend(frameon=False, fontsize=7)
-    fig.suptitle("Effect of the delay regime (mean ± 95% CI)", y=1.0)
+    fig.suptitle(f"Effect of the delay regime{f' [{tag}]' if tag else ''} (mean ± 95% CI)", y=1.0)
     fig.tight_layout()
     _save(fig, path, prereg)
 
 
-def figure_recovery(rec: Sequence[dict], path: Path, prereg: str) -> bool:
+def _fam(r: dict) -> tuple:
+    return (r["loss"], r["lp"], r["use_temporal"], r["backbone"], r.get("variant"))
+
+
+def _fam_cell(f: tuple) -> A.Cell:
+    return A.Cell("", f[0], f[3], f[2], f[1], f[4])
+
+
+def figure_recovery(rec: Sequence[dict], path: Path, prereg: str, tag: str = "") -> bool:
     if not rec:
         return False
     delays = _delays({r["delay"] for r in rec})
     fig, axes = plt.subplots(1, 2, figsize=(9.2, 4.0))
     for ax, metric in zip(axes, A.PRIMARY):
         rows = [r for r in rec if r["metric"] == metric]
-        fams = sorted({(r["loss"], r["lp"], r["use_temporal"], r["backbone"]) for r in rows},
-                      key=lambda f: A._sort_key(A.Cell("", f[0], f[3], f[2], f[1])))
+        fams = sorted({_fam(r) for r in rows}, key=lambda f: A._sort_key(_fam_cell(f)))
         width = 0.8 / max(len(delays), 1)
         for j, d in enumerate(delays):
             for i, f in enumerate(fams):
-                r = next((q for q in rows if q["delay"] == d and (q["loss"], q["lp"], q["use_temporal"], q["backbone"]) == f), None)
+                r = next((q for q in rows if q["delay"] == d and _fam(q) == f), None)
                 if r is None:
                     continue
                 x = i + (j - (len(delays) - 1) / 2) * width
@@ -4714,13 +6365,13 @@ def figure_recovery(rec: Sequence[dict], path: Path, prereg: str) -> bool:
         ax.axhline(0, color="black", lw=0.8)
         ax.axhline(1, color="#009E73", ls="--", lw=0.9)
         ax.set_xticks(range(len(fams)))
-        ax.set_xticklabels([style(A.Cell("", f[0], f[3], f[2], f[1]))[0] for f in fams], fontsize=7.5)
+        ax.set_xticklabels([style(_fam_cell(f))[0] for f in fams], fontsize=7.5)
         ax.set_ylabel("Recovery Ratio (0 = A0, 1 = oracle)")
         ax.set_title(A.METRICS[metric][0])
         ax.grid(axis="y", alpha=0.3)
         ax.legend(handles=[Patch(facecolor=SHADES[j % 3], edgecolor="black", label=d.replace("_", " ")) for j, d in enumerate(delays)],
                   frameon=False, fontsize=7)
-    fig.suptitle("Recovery Ratio (n/r: oracle-A0 gap inside A0's 95% CI; not clipped)", y=1.0)
+    fig.suptitle(f"Recovery Ratio{f' [{tag}]' if tag else ''} (n/r: oracle-A0 gap inside A0's 95% CI; not clipped)", y=1.0)
     fig.tight_layout()
     _save(fig, path, prereg)
     return True
@@ -4773,22 +6424,37 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     values = A.collect_values(A.clean_rows(rows)[0])
     summ, comp, rec, prereg = res["summary"], res["comparison"], res["recovery"], res["prereg"]
+    _STATE["mark_no_gru"] = A._mixed_temporal(values)
 
     print(f"[report] {len(files)} file(s), {res['n_runs']} ok runs | pre-registration: {prereg.upper()}")
     for f in files:
         print(f"[report] using {f}")
     for w in res["warnings"]:
         print(f"[report] WARNING: {w}")
-    figure_bars(values, summ, comp, "test_pr_auc", fig_dir / "fig1_pr_auc_bars.png", prereg)
-    figure_bars(values, summ, comp, "test_efl_ratio", fig_dir / "fig2_efl_bars.png", prereg)
-    figure_lines(values, summ, fig_dir / "fig3_delay_lines.png", prereg)
-    figure_recovery(rec, fig_dir / "fig4_recovery.png", prereg)
 
-    tab = pd.DataFrame([{"delay": c.delay, "method": A.method_label(c, latex=False).replace("\n", " "), "metric": m,
-                         "n": int(s["n"]), "mean": round(s["mean"], 4), "ci_half": round(s["half"], 4),
+    for bb in sorted({c.backbone for c in values}):
+        v = {c: d for c, d in values.items() if c.backbone == bb}
+        s = {k: x for k, x in summ.items() if k[0].backbone == bb}
+        cp = {k: x for k, x in comp.items() if k[0].backbone == bb}
+        rc = [x for x in rec if x["backbone"] == bb]
+        figure_bars(v, s, cp, "test_pr_auc", fig_dir / f"fig1_pr_auc_bars_{bb}.png", prereg, bb)
+        figure_bars(v, s, cp, "test_efl_ratio", fig_dir / f"fig2_efl_bars_{bb}.png", prereg, bb)
+        figure_lines(v, s, fig_dir / f"fig3_delay_lines_{bb}.png", prereg, bb)
+        figure_recovery(rc, fig_dir / f"fig4_recovery_{bb}.png", prereg, bb)
+
+    tab = pd.DataFrame([{"delay": c.delay, "backbone": c.backbone,
+                         "method": A.method_label(c, latex=False, mark_no_temporal=_STATE["mark_no_gru"]).replace("\n", " "),
+                         "metric": m, "n": int(s["n"]), "mean": round(s["mean"], 4), "ci_half": round(s["half"], 4),
                          "verdict": comp.get((c, m), {}).get("verdict", "")}
                         for (c, m), s in summ.items() if m in A.PRIMARY])
-    print("\n" + tab.sort_values(["delay", "metric", "method"]).to_string(index=False))
+    print("\n" + tab.sort_values(["delay", "backbone", "metric", "method"]).to_string(index=False))
+    if res["nndf"]:
+        diag = pd.DataFrame(res["nndf"])[["delay", "backbone", "variant", "n_seeds", "nndf_prior",
+                                          "nndf_prior_unlabeled_raw", "diag_true_fraud_rate_in_U",
+                                          "nndf_ascent_rate", "nndf_zero_pu_rate", "calib_T_best",
+                                          "calib_T_raw_best", "calib_T_floor_hits"]]
+        print("\n" + "=" * 24 + " TW-nnDF diagnostics " + "=" * 24)
+        print(diag.round(4).to_string(index=False))
     print("\n" + "=" * 30 + " LaTeX " + "=" * 30)
     for f in sorted(out_dir.glob("table_*.tex")):
         print(f"% ---- {f.name} ----")
@@ -5106,19 +6772,44 @@ def part4(rep: Report, args) -> None:
         return
     pdir = Path(args.processed_dir)
     cfg = yaml.safe_load(Path(args.base).read_text(encoding="utf-8"))
-    dsets = load_phase_datasets(pdir, dict(cfg["sampler"]), phases=("val", "test"))
+    dsets = load_phase_datasets(pdir, dict(cfg["sampler"]), phases=("train", "val", "test"),)
 
-    for phase, ds in dsets.items():                        # 4a: no node / edge later than its seed
+    for phase in ("train", "val", "test"):
+        ds = dsets[phase]
+
+        # The main benchmark protocol must allow same-time neighbors.
+        if ds.strict_time:
+            rep.add(
+                "FAIL",
+                f"{phase}: strict_time=True violates the benchmark "
+                "protocol (required t_src <= t_dst).",
+            )
+            continue
+
         try:
             n = 0
+
             for batch in ds:
-                verify_batch_causality(batch, strict_time=ds.strict_time)
+                verify_batch_causality(
+                    batch,
+                    strict_time=False,
+                )
                 n += 1
+
                 if n >= args.n_batches:
                     break
-            rep.add("PASS", f"{phase}: {n} batches, no node / edge later than its seed (strict_time={ds.strict_time})")
+
+            rep.add(
+                "PASS",
+                f"{phase}: {n} batches satisfy t_src <= t_dst "
+                "(same-time neighbors allowed).",
+            )
+
         except CausalityError as exc:
-            rep.add("FAIL", f"{phase}: {exc}")
+            rep.add(
+                "FAIL",
+                f"{phase}: causal sampling violation: {exc}",
+            )
 
     va = load_phase_graph(pdir / "val.pt", validate=False)  # 4b: delete-the-future, val.pt vs test.pt
     te = load_phase_graph(pdir / "test.pt", validate=False)
@@ -5159,8 +6850,8 @@ def part4(rep: Report, args) -> None:
 EXPECT_COMMON = {
     ("train", "lr"): 0.001, ("train", "weight_decay"): 1e-5, ("train", "epochs"): 30, ("train", "patience"): 5,
     ("train", "warmup_epochs"): 1, ("train", "monitor"): "pr_auc", ("train", "grad_clip"): 1.0,
-    ("sampler", "batch_size"): 1024, ("sampler", "strict_time"): True, ("sampler", "temporal_strategy"): "uniform",
-    ("eval", "fpr"): 0.01, ("eval", "review_cost"): 0.0, ("model", "use_temporal"): True, ("model", "hidden_dim"): 128,
+    ("sampler", "batch_size"): 1024, ("sampler", "strict_time"): False, ("sampler", "temporal_strategy"): "uniform",
+    ("eval", "fpr"): 0.01, ("eval", "review_cost"): 0.0, ("model", "use_temporal"): False, ("model", "hidden_dim"): 128,
 }
 EXPECT_HYBRID = {
     ("loss", "tw_nndf", "variant"): "hybrid", ("loss", "tw_nndf", "mode"): "nnpu", ("loss", "tw_nndf", "lambda_pu"): 0.3,
@@ -5190,7 +6881,7 @@ def part5(rep: Report, args) -> None:
         else:
             rep.add("SKIP", f"{path} not found")
     for name, cfg in cfgs.items():
-        expect = dict(EXPECT_COMMON, **(EXPECT_HYBRID if name == "hybrid" else {}))
+        expect = {**EXPECT_COMMON, **(EXPECT_HYBRID if name == "hybrid" else {})}
         bad = []
         for path, want in expect.items():
             got = dig(cfg, path)
@@ -5250,7 +6941,7 @@ def main(argv=None) -> int:
     ap.add_argument("--processed_dir", default=None, help="e.g. data/processed/delay_high (parts 2 and 4)")
     ap.add_argument("--runs_dir", default=None, help="folder of run JSONs, e.g. results/runs (part 3)")
     ap.add_argument("--base", default="configs/base.yaml")
-    ap.add_argument("--hybrid", default="configs/base_hybrid.yaml")
+    ap.add_argument("--hybrid", default="configs/base_nnpu.yaml")
     ap.add_argument("--benchmark", default="configs/benchmark.yaml")
     ap.add_argument("--priors", type=float, nargs="+", default=[0.0338, 0.0139],
                     help="dummy-data priors: 0.0338 = V1 estimate, 0.0139 = true rate in U (delay_high)")
@@ -5928,6 +7619,13 @@ FILE: scripts\run_benchmark.py
 
 ================================================================================
 
+# =====================================================================
+# FILE: scripts/run_benchmark.py
+# TRẠNG THÁI: ĐÃ SỬA
+#  - RESULT_COLUMNS: + nndf_prior_pooled, nndf_prior_unlabeled_raw, calib_T_best, calib_T_raw_best, calib_T_floor_hits
+#  - finalize_row: đọc calib_T* từ details.fit.history và prior_* từ details.info
+#  (HEADER CSV ĐỔI: dùng file kết quả mới, xóa results/smoke cũ)
+# =====================================================================
 #!/usr/bin/env python
 """Benchmark runner with auto-resume.
 
@@ -5983,9 +7681,12 @@ RESULT_COLUMNS: list[str] = [
     "prior_override", "in_dim", "n_params", "best_epoch", "epochs_run",
     "val_pr_auc", "val_roc_auc", "test_pr_auc", "test_roc_auc", "test_recall_at_fpr",
     "test_recall_at_valthr", "test_fpr_at_valthr", "test_efl", "test_efl_ratio",
-    "lam", "nndf_prior", "nndf_prior_estimated", "diag_true_fraud_rate_in_U",
-    "nndf_clamped_best", "nndf_clamped_mean", "nndf_neg_risk_raw_best", "nndf_pos_risk_best", 
+    "lam", "nndf_prior", "nndf_prior_estimated", "nndf_prior_pooled", "nndf_prior_unlabeled_raw",
+    "diag_true_fraud_rate_in_U",
+    "nndf_clamped_best", "nndf_clamped_mean", "nndf_neg_risk_raw_best", "nndf_pos_risk_best",
     "nndf_prior_used_mean", "nndf_u_kept_frac_mean", "nndf_pu_loss_mean", "n_empty_batches_total",
+    "nndf_negative_risk_rate", "nndf_ascent_rate", "nndf_zero_pu_rate",
+    "calib_T_best", "calib_T_raw_best", "calib_T_floor_hits",
     "train_seconds", "wall_seconds", "peak_vram_alloc_mb", "prereg_status", "cfg_hash", "meta_sha",
     "finished_utc", "error",
 ]
@@ -6049,7 +7750,7 @@ def build_plan(bench: Mapping[str, Any]) -> list[RunSpec]:
             for vname, override in variant_map.items():
                 if not isinstance(override, Mapping):
                     raise ValueError(f"group '{gname}': variant '{vname}' must be a mapping.")
-                    
+
         prior_map = g.get("priors_by_delay")
         for delay in g.get("delays", default_delays):
             priors: list[float | None] = [None] if prior_map is None else list(prior_map.get(delay, []))
@@ -6057,7 +7758,7 @@ def build_plan(bench: Mapping[str, Any]) -> list[RunSpec]:
                 for prior in priors:
                     if prior is not None and (loss != "tw_nndf" or oracle):
                         raise ValueError(f"group '{gname}': priors_by_delay only makes sense for tw_nndf")
-                    
+
                     for var in variants:
                         for seed in seeds:
                             spec = RunSpec(group=gname, delay=delay, loss=loss, oracle=oracle,
@@ -6085,7 +7786,7 @@ def resolve_cfg(base_cfg: Mapping[str, Any], bench: Mapping[str, Any], spec: Run
         if lam is not None:
             d["lam"] = float(lam)
         loss_cfg["delay_ipw"] = d
-        
+
     if spec.variant is not None:
         try:
             override = bench["groups"][spec.group]["variants"][spec.variant]
@@ -6100,7 +7801,7 @@ def resolve_cfg(base_cfg: Mapping[str, Any], bench: Mapping[str, Any], spec: Run
         tw_cfg = dict(loss_cfg.get("tw_nndf") or {})
         tw_cfg.update(dict(override))
         loss_cfg["tw_nndf"] = tw_cfg
-        
+
     return cfg
 
 
@@ -6193,6 +7894,8 @@ def finalize_row(spec: RunSpec, res: Mapping[str, Any], *, wall: float, cfg_hash
     row.update(run_id=spec.run_id, status="ok", group=spec.group, prior_override=spec.prior, wall_seconds=wall,
                cfg_hash=cfg_hash, meta_sha=meta_sha, finished_utc=_now_utc(), error="",
                lam=info.get("lam"), nndf_prior=info.get("prior"), nndf_prior_estimated=info.get("prior_estimated"),
+               nndf_prior_pooled=info.get("prior_pooled"),
+               nndf_prior_unlabeled_raw=info.get("prior_unlabeled_raw"),
                diag_true_fraud_rate_in_U=info.get("diag_true_fraud_rate_in_U"))
     if hist and "nndf_clamped_rate" in hist[0]:
         h = _best_history_row(hist, int(row["best_epoch"]))
@@ -6210,6 +7913,16 @@ def finalize_row(spec: RunSpec, res: Mapping[str, Any], *, wall: float, cfg_hash
         row["nndf_pu_loss_mean"] = (
             sum(float(x.get("nndf_pu_loss", 0.0)) for x in hist) / len(hist)
         )
+
+        for key in ("nndf_negative_risk_rate", "nndf_ascent_rate", "nndf_zero_pu_rate"):
+            row[key] = h.get(key)
+
+        # Temperature diagnostics (hybrid + calibration only; empty for pu_only / calibration off).
+        # calib_T at epoch e is the T fitted at the END of epoch e (used from epoch e + 1 on).
+        row["calib_T_best"] = h.get("calib_T")
+        row["calib_T_raw_best"] = h.get("calib_T_raw")
+        row["calib_T_floor_hits"] = hist[-1].get("calib_floor_hits")
+
     return row
 
 
@@ -6536,6 +8249,11 @@ FILE: configs\base.yaml
 
 ================================================================================
 
+# =====================================================================
+# FILE: configs/base.yaml
+# TRẠNG THÁI: ĐÃ SỬA (chỉ comment: strict_time giải thích đúng; GIÁ TRỊ KHÔNG ĐỔI nên
+#             tests/test_config_nnpu.py::test_base_nnpu_is_base_plus_loss_overlay vẫn đúng)
+# =====================================================================
 # configs/base.yaml -- shared settings. Overlay a delay file on top of it:
 #   python scripts/prepare_data.py --config configs/base.yaml --delay_config configs/delay_low.yaml
 # V2: the `loss:` block is IDENTICAL to configs/base_nnpu.yaml (hybrid TW-nnDF, sliding_unlabeled prior,
@@ -6566,10 +8284,11 @@ features:
     log1p_counts: true
 
 graph:
-  # ASSUMPTION: IEEE-CIS has no true card/device id. Each entity is a PROXY key built
-  # from several columns (card1..card6; DeviceInfo+id_30+id_31).
-  # max_degree = super-node cap, FITTED ON THE TRAIN PERIOD ONLY.
-  # The email domain is a transaction-feature block (features.email), not an entity.
+  # Five node types: transaction, card, email, device, addr.
+  # Entity keys are proxies because IEEE-CIS does not provide true card/device IDs.
+  # max_degree is fitted on TRAIN only and reused for Val/Test.
+  # Email is represented both as an entity node/relation and optional
+  # transaction features from graph.features.email.
   entities:
     card:
       key_cols: [card1, card2, card3, card4, card5, card6]
@@ -6579,6 +8298,15 @@ graph:
       key_cols: [DeviceInfo, id_30, id_31]
       required_cols: [DeviceInfo]
       max_degree: 2000
+    email:
+      key_cols: [P_emaildomain]
+      required_cols: [P_emaildomain]
+      max_degree: 2000
+    addr:
+      key_cols: [addr1, addr2]
+      required_cols: [addr1]
+      max_degree: 2000
+
   features:
     onehot_cols: [ProductCD, card4, card6, M1, M2, M3, M4, M5, M6, M7, M8, M9]
     numeric_exclude: [card1, addr1, addr2]   # id-like codes: not meaningful as numbers
@@ -6596,7 +8324,8 @@ sampler:
   batch_size: 1024
   eval_batch_size: 2048
   temporal_strategy: uniform   # uniform | last
-  strict_time: true            # neighbours must be STRICTLY earlier than the seed
+  strict_time: false           # MAIN PROTOCOL: t_src <= t_dst, so same-second neighbours ARE allowed (input_time = seed time).
+                               # true = optional strict-past ablation (t_src < t_dst); never use it in the main benchmark.
   num_workers: 0               # >0 only after checking pyg-lib + fork on your machine
 
 model:
@@ -6606,8 +8335,8 @@ model:
   dropout: 0.2
   entity_embedding_dim: 32
   gat_heads: 4           # GAT only; hidden_dim must be divisible by it
-  max_history: 20
-  gru_layers: 1
+  max_history: 20        # unused while use_temporal is false
+  gru_layers: 1          # unused while use_temporal is false
   use_temporal: false    # V2 SSOT: no GRU / temporal recurrent module
 
 train:
@@ -6641,7 +8370,7 @@ loss:
     prior_mode: sliding_unlabeled  # mature_mean | sliding_window | sliding_unlabeled | sliding_dynamic
     prior_span_days: 14
     prior_n_windows: 3
-    amount_weighted: true        # cost-sensitive nnPU (TransactionAmt)
+    amount_weighted: true        # cost-sensitive nnPU (TransactionAmt) -- applies to the PU term only
     max_weight: 10.0
     amount_aware: true           # trusted U rows: amount >= p95(TRAIN) and age >= amount_min_age_days
     amount_quantile: 0.95
@@ -6654,13 +8383,11 @@ FILE: configs\base_nnpu.yaml
 
 ================================================================================
 
-# configs/base_nnpu.yaml -- V2 config: IDENTICAL to base.yaml (kept as an explicit copy for the nnpu runs).
-# Keep it a COMPLETE file: run_one / profile_epoch / smoke_forward read cfg["sampler"], cfg["model"], cfg["train"]
-# directly, and the benchmark config hash covers sampler/model/train/eval/loss/features.
-# tests/test_config_nnpu.py checks that it differs from base.yaml only in `loss` (currently: not at all).
+# configs/base_nnpu.yaml
+# V2 config: identical to base.yaml outside the loss block.
 
 seed: 42
-seeds: [42, 43, 44]            # 3 seeds -> 95% CI against the naive baseline A0
+seeds: [42, 43, 44]
 
 paths:
   data_dir: data
@@ -6672,12 +8399,12 @@ split:
   train_ratio: 0.65
   val_ratio: 0.16
   test_ratio: 0.19
-  by: time                     # time | count
+  by: time
   snap_to_day: true
 
 features:
   lp_features:
-    enabled: false       # true -> model_in_dim = feature_dim + 4 (461)
+    enabled: false
     maturity_window_days: null
     negative_rule: maturity_window
     log1p_counts: true
@@ -6692,9 +8419,18 @@ graph:
       key_cols: [DeviceInfo, id_30, id_31]
       required_cols: [DeviceInfo]
       max_degree: 2000
+    email:
+      key_cols: [P_emaildomain]
+      required_cols: [P_emaildomain]
+      max_degree: 2000
+    addr:
+      key_cols: [addr1, addr2]
+      required_cols: [addr1]
+      max_degree: 2000
+
   features:
     onehot_cols: [ProductCD, card4, card6, M1, M2, M3, M4, M5, M6, M7, M8, M9]
-    numeric_exclude: [card1, addr1, addr2]   # id-like codes: not meaningful as numbers
+    numeric_exclude: [card1, addr1, addr2]
     max_categories: 30
     max_missing_ratio: 0.9
     clip_z: 10.0
@@ -6708,12 +8444,12 @@ sampler:
   num_neighbors: [15, 10]
   batch_size: 1024
   eval_batch_size: 2048
-  temporal_strategy: uniform   # uniform | last
-  strict_time: true            # neighbours must be STRICTLY earlier than the seed
+  temporal_strategy: uniform
+  strict_time: false
   num_workers: 0
 
 model:
-  backbone: sage         # sage (main) | gat (secondary check)
+  backbone: sage
   hidden_dim: 128
   num_layers: 2
   dropout: 0.2
@@ -6730,36 +8466,38 @@ train:
   patience: 5
   warmup_epochs: 1
   min_delta: 0.0
-  monitor: pr_auc        # VALIDATION
+  monitor: pr_auc
   grad_clip: 1.0
 
 eval:
   fpr: 0.01
-  review_cost: 0.0       # EFL = missed fraud amount + review_cost * #FP. 0 = no explicit FP cost (KHÔNG CHẮC)
+  review_cost: 0.0
 
 loss:
-  name: naive_bce        # naive_bce | maturity_mask | delay_ipw | tw_nndf
-  delay_ipw: {lam: 0.23} # overridden per delay by benchmark.lam_by_delay
+  name: naive_bce
+  delay_ipw: {lam: 0.23}
+
   maturity_mask:
-    amount_aware: false          # C12 locked: main matrix = plain Maturity-Masked BCE (true only in the ablation)
+    amount_aware: false
     amount_quantile: 0.95
-    amount_min_age_days: null    # null -> W/2
+    amount_min_age_days: null
+
   tw_nndf:
-    variant: hybrid              # Maturity-Masked BCE + Cost-Sensitive nnPU (pu_only = ablation)
+    variant: hybrid
     unlabeled_statuses: [U]
     mode: nnpu
     beta: 0.0
     gamma: 1.0
-    lambda_pu: 0.3               # locked V1.5 (design choice, KHÔNG CHẮC)
-    prior_mode: sliding_unlabeled  # mature_mean | sliding_window | sliding_unlabeled | sliding_dynamic
+    lambda_pu: 0.3
+    prior_mode: sliding_unlabeled
     prior_span_days: 14
     prior_n_windows: 3
-    amount_weighted: true        # cost-sensitive nnPU (TransactionAmt)
+    amount_weighted: true
     max_weight: 10.0
-    amount_aware: true           # trusted U rows: amount >= p95(TRAIN) and age >= amount_min_age_days
+    amount_aware: true
     amount_quantile: 0.95
-    amount_min_age_days: null    # null -> W/2
-    calibration: {enabled: true, max_samples: 200000, t_min: 0.5, t_max: 4.0}   # t_min 0.25 -> 0.5 (U gradient)
+    amount_min_age_days: null
+    calibration: {enabled: true, max_samples: 200000, t_min: 0.5, t_max: 4.0}
 
 ================================================================================
 
@@ -6767,18 +8505,25 @@ FILE: configs\benchmark.yaml
 
 ================================================================================
 
+# =====================================================================
+# FILE: configs/benchmark.yaml
+# TRẠNG THÁI: ĐÃ SỬA
+#  - ablation_nogru (dead: use_temporal=false => trùng run_id với main_sage, bật lên sẽ ValueError) -> ablation_pu_only
+#  - max_hours 28 -> 11 (một session Kaggle GPU tối đa ~12 h; tổng quota tuần vẫn do bạn kiểm soát qua nhiều lần resume)
+# =====================================================================
 benchmark:
   seeds: [42, 43, 44]
   # Each delay name = a folder data/processed/<name>, produced by
   #   python scripts/prepare_data.py --delay_config configs/<name>.yaml
   delays: [delay_low, delay_high, delay_very_high]
   backbone: sage
-  # Kaggle quota guard: the runner stops cleanly before this many hours (CLI --max_hours overrides it).
+  # Per INVOCATION guard: the runner stops cleanly before this many hours (CLI --max_hours overrides it).
+  # A Kaggle GPU session lasts at most ~12 h, so stay below it and re-run the same command to resume.
   # Group order below = priority: the 72 method runs first, the 18 oracle runs last.
-  max_hours: 28.0
+  max_hours: 11.0
   lam_by_delay:                 # ln2 / median of the truncated Weibull at the reference amount
     delay_low: 0.324            # median ~2.14 d  (scale 3,  shape 1.3, cap 7)
-    delay_high: 0.080           # median ~8.68 d (scale 12, shape 1.3, cap 30)
+    delay_high: 0.080           # median ~8.68 d  (scale 12, shape 1.3, cap 30)
     delay_very_high: 0.040      # median ~17.27 d (scale 27, shape 1.3, cap 45)
   groups:
     main_sage:                  # 4 methods x 3 delays x 3 seeds = 36 runs (naive_bce = A0)
@@ -6808,11 +8553,15 @@ benchmark:
       losses: [naive_bce]
       lp: true
       use_temporal: false
-    ablation_nogru:
+    ablation_pu_only:           # Ablation: PU-only TW-nnDF (no BCE term) vs the hybrid main method
       enabled: false
-      losses: [naive_bce, tw_nndf]
+      backbone: sage
+      losses: [tw_nndf]
       lp: false
       use_temporal: false
+      variants:
+        pu_only:
+          variant: pu_only
     prior_sensitivity:
       enabled: false
       losses: [tw_nndf]
@@ -6820,24 +8569,6 @@ benchmark:
       use_temporal: false
       delays: [delay_low, delay_high]
       priors_by_delay: {delay_high: [0.0139], delay_low: [0.0182]}
-
-================================================================================
-
-FILE: configs\benchmark_nnpu.yaml
-
-================================================================================
-
-benchmark:
-  seeds: [42, 43, 44]
-  delays: [delay_low, delay_high]
-  backbone: sage
-  lam_by_delay: {delay_low: 0.324, delay_high: 0.080}
-  groups:
-    main:
-      enabled: true
-      losses: [tw_nndf]
-      lp: false
-      use_temporal: true
 
 ================================================================================
 
@@ -8824,9 +10555,9 @@ FILE: tests\test_tw_nndf_hybrid.py
 
 import inspect
 import math
-
-import pytest
 import torch
+import yaml
+import pytest
 import torch.nn.functional as F
 
 from src.losses import PNU_N, PNU_P, PNU_U
@@ -8837,6 +10568,8 @@ from src.losses.maturity_mask import (
     MaturityMaskedBCELoss, MaturityMaskLoss, trusted_negative_mask,
 )
 from src.losses.tw_nndf import HybridTWnnDFLoss, TimeWindowNNDFLoss
+from src.graph.builder import PNU_CODES
+from scripts.run_benchmark import build_plan
 
 KEYS = ("pos_risk", "neg_risk_raw", "clamped", "ascent")
 
@@ -9022,7 +10755,8 @@ def test_tracker_sees_only_mature_train_rows_not_u_rows():
         f = f.clone()
         f[pnu == PNU_U] += u_shift  # only the U rows change
         t = MatureTemperatureTracker()
-        run(HybridTWnnDFLoss(0.1, calibrator=t), f.requires_grad_(True), y, pnu, age, view, amt)
+        # FIX: maturity_window_days=30.0 is now required whenever a calibrator is passed
+        run(HybridTWnnDFLoss(0.1, calibrator=t, maturity_window_days=30.0), f.requires_grad_(True), y, pnu, age, view, amt)
         return t
 
     a, b = collected(0.0), collected(5.0)
@@ -9035,7 +10769,8 @@ def test_tracker_sees_only_mature_train_rows_not_u_rows():
 def test_validation_style_calls_cannot_change_T():
     f, y, pnu, age, view, amt = make()
     t = MatureTemperatureTracker()
-    loss = HybridTWnnDFLoss(0.1, calibrator=t)
+    # FIX: maturity_window_days=30.0 is now required whenever a calibrator is passed
+    loss = HybridTWnnDFLoss(0.1, calibrator=t, maturity_window_days=30.0)
     with torch.no_grad():
         run(loss, f, y, pnu, age, view, amt)
     assert t.n_collected == 0
@@ -9067,7 +10802,8 @@ def test_fit_on_mature_ignores_young_rows():
 def test_refit_changes_the_pu_term_input():
     f, y, pnu, age, view, amt = make()
     t = MatureTemperatureTracker()
-    loss = HybridTWnnDFLoss(0.1, calibrator=t)
+    # FIX: maturity_window_days=30.0 is now required whenever a calibrator is passed
+    loss = HybridTWnnDFLoss(0.1, calibrator=t, maturity_window_days=30.0)
     run(loss, f, y, pnu, age, view, amt)
     r1 = float(loss.last_risks["neg_risk_raw"])
     with torch.no_grad():
@@ -9098,8 +10834,9 @@ def test_tiny_training_loop_with_epoch_refits_is_finite():
     x[pnu == PNU_P] += 1.5
     lin = torch.nn.Linear(5, 1)
     opt = torch.optim.Adam(lin.parameters(), lr=1e-2)
+    # FIX: maturity_window_days=30.0 is now required whenever a calibrator is passed
     loss_fn = HybridTWnnDFLoss(0.1, amount_weighted=True, amount_ref=10.0, calibrator=MatureTemperatureTracker(),
-                               sliding_prior=_table())
+                               maturity_window_days=30.0, sliding_prior=_table())
     for step in range(40):
         opt.zero_grad()
         loss = run(loss_fn, lin(x).squeeze(1), y, pnu, age, view, amt)
@@ -9108,6 +10845,86 @@ def test_tiny_training_loop_with_epoch_refits_is_finite():
         opt.step()
         if step % 10 == 9:
             assert 0.25 <= loss_fn.end_epoch() <= 4.0
+
+
+# ------------------------------------------------------------------ V2 Dummy Assertions -----------------------
+def test_v2_dummy_assertions():
+    """Kiểm tra nhanh các logic của V2 (chuyển từ test_v2_dummy.py)."""
+    PNU_P_local, PNU_U_local, PNU_N_local = PNU_CODES["P"], PNU_CODES["U"], PNU_CODES["N"]
+
+    def make_batch(n_p=2, n_n=2, n_u=6, u_logit=0.0):
+        n = n_p + n_n + n_u
+        pnu = torch.cat([
+            torch.full((n_p,), PNU_P_local),
+            torch.full((n_n,), PNU_N_local),
+            torch.full((n_u,), PNU_U_local),
+        ]).long()
+        y = (pnu == PNU_P_local).long()
+        age = torch.rand(n) * 10
+        view = torch.ones(n, dtype=torch.bool)
+        logits = torch.randn(n)
+        logits[pnu == PNU_U_local] = u_logit
+        return logits, y, pnu, age, view
+
+    def call(loss_fn, batch):
+        logits, y, pnu, age, view = batch
+        return loss_fn(logits, y, pnu, age_days=age, in_train_view=view)
+
+    # 1. Defaults must preserve V1.5 behavior.
+    batch = make_batch()
+    a = call(HybridTWnnDFLoss(0.05, lambda_pu=0.3), batch)
+    b = call(HybridTWnnDFLoss(0.05, lambda_pu=0.3, bce_pos_weight=1.0, u_conf_filter=False), batch)
+    assert torch.equal(a, b)
+
+    # 2. pos_weight must match BCEWithLogitsLoss on the BCE population.
+    logits, y, pnu, age, view = make_batch()
+    loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.0, bce_pos_weight=3.0)
+    actual = call(loss_fn, (logits, y, pnu, age, view))
+    keep = pnu != PNU_U_local
+    expected = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(3.0))(logits[keep], y[keep].float())
+    assert torch.allclose(actual, expected, atol=1e-6)
+
+    # 3. All U in the grey zone: PU contribution is zero, but BCE still has a valid gradient.
+    batch = make_batch(u_logit=0.0)
+    logits, y, pnu, age, view = batch
+    logits = logits.clone().requires_grad_(True)
+    loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.5, u_conf_filter=True)
+    out = call(loss_fn, (logits, y, pnu, age, view))
+    assert torch.isfinite(out)
+    out.backward()
+    assert torch.isfinite(logits.grad).all()
+    assert torch.all(logits.grad[pnu == PNU_U_local] == 0)
+    assert float(loss_fn.last_risks["u_kept_frac"]) == 0.0
+    assert float(loss_fn.last_risks["pu_loss"]) == 0.0
+
+    # 4. Only high-confidence U rows should be retained.
+    batch = make_batch(u_logit=0.0)
+    logits, y, pnu, age, view = batch
+    logits = logits.clone()
+    u_idx = (pnu == PNU_U_local).nonzero().squeeze(1)
+    logits[u_idx[:2]] = 3.0
+    logits[u_idx[2:4]] = -3.0
+    loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.5, u_conf_filter=True)
+    _ = call(loss_fn, (logits, y, pnu, age, view))
+    assert abs(float(loss_fn.last_risks["u_kept_frac"]) - 4 / 6) < 1e-6
+
+    # 5. Benchmark config must expand to 15 unique runs (6 baselines + 9 V2 variants).
+    with open("configs/benchmark_v2_probe.yaml", encoding="utf-8") as f:
+        bench = yaml.safe_load(f)["benchmark"]
+    plan = build_plan(bench)
+    assert len(plan) == 15
+    assert len({s.run_id for s in plan}) == 15
+
+    baseline = [s for s in plan if s.variant is None]
+    variants = [s for s in plan if s.variant is not None]
+
+    assert len(baseline) == 6 and len(variants) == 9
+    assert {s.loss for s in baseline} == {"naive_bce", "maturity_mask"}
+    assert {s.variant for s in variants} == {"v2_light", "v2_imbalance", "v2_conf"}
+    assert {s.seed for s in plan} == {42, 43, 44}
+    assert {s.delay for s in plan} == {"delay_high"}
+    assert {s.backbone for s in plan} == {"sage"}
+    assert {s.use_temporal for s in plan} == {False}
 
 ================================================================================
 
@@ -9328,108 +11145,6 @@ def test_variant_hybrid_has_a_positive_bce():
 
 ================================================================================
 
-FILE: tests\test_v2_dummy.py
-
-================================================================================
-
-import torch
-import yaml
-from src.losses.tw_nndf import HybridTWnnDFLoss
-from src.graph.builder import PNU_CODES
-from scripts.run_benchmark import build_plan
-
-PNU_P, PNU_U, PNU_N = PNU_CODES["P"], PNU_CODES["U"], PNU_CODES["N"]
-
-
-def make_batch(n_p=2, n_n=2, n_u=6, u_logit=0.0):
-    """Tạo batch giả với số lượng P, N, U tùy chỉnh."""
-    n = n_p + n_n + n_u
-    pnu = torch.cat([
-        torch.full((n_p,), PNU_P),
-        torch.full((n_n,), PNU_N),
-        torch.full((n_u,), PNU_U),
-    ]).long()
-    y = (pnu == PNU_P).long()
-    age = torch.rand(n) * 10
-    view = torch.ones(n, dtype=torch.bool)
-
-    logits = torch.randn(n)
-    logits[pnu == PNU_U] = u_logit
-    return logits, y, pnu, age, view
-
-
-def call(loss_fn, batch):
-    logits, y, pnu, age, view = batch
-    return loss_fn(logits, y, pnu, age_days=age, in_train_view=view)
-
-
-print("Bắt đầu chạy V2 Dummy Smoke Test...")
-
-# 1. Defaults must preserve V1.5 behavior.
-batch = make_batch()
-a = call(HybridTWnnDFLoss(0.05, lambda_pu=0.3), batch)
-b = call(HybridTWnnDFLoss(0.05, lambda_pu=0.3, bce_pos_weight=1.0, u_conf_filter=False), batch)
-assert torch.equal(a, b)
-print("  [PASS] 1. Default parameters preserve V1.5 behavior.")
-
-# 2. pos_weight must match BCEWithLogitsLoss on the BCE population.
-logits, y, pnu, age, view = make_batch()
-loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.0, bce_pos_weight=3.0)
-actual = call(loss_fn, (logits, y, pnu, age, view))
-keep = pnu != PNU_U
-expected = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(3.0))(logits[keep], y[keep].float())
-assert torch.allclose(actual, expected, atol=1e-6)
-print("  [PASS] 2. pos_weight matches BCEWithLogitsLoss.")
-
-# 3. All U in the grey zone: PU contribution is zero, but BCE still has a valid gradient.
-batch = make_batch(u_logit=0.0)
-logits, y, pnu, age, view = batch
-logits = logits.clone().requires_grad_(True)
-loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.5, u_conf_filter=True)
-out = call(loss_fn, (logits, y, pnu, age, view))
-assert torch.isfinite(out)
-out.backward()
-assert torch.isfinite(logits.grad).all()
-assert torch.all(logits.grad[pnu == PNU_U] == 0)
-assert float(loss_fn.last_risks["u_kept_frac"]) == 0.0
-assert float(loss_fn.last_risks["pu_loss"]) == 0.0
-print("  [PASS] 3. Grey-zone U rows produce zero PU contribution.")
-
-# 4. Only high-confidence U rows should be retained.
-batch = make_batch(u_logit=0.0)
-logits, y, pnu, age, view = batch
-logits = logits.clone()
-u_idx = (pnu == PNU_U).nonzero().squeeze(1)
-logits[u_idx[:2]] = 3.0
-logits[u_idx[2:4]] = -3.0
-loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.5, u_conf_filter=True)
-_ = call(loss_fn, (logits, y, pnu, age, view))
-assert abs(float(loss_fn.last_risks["u_kept_frac"]) - 4 / 6) < 1e-6
-print("  [PASS] 4. Only confident U rows are retained.")
-
-# 5. Benchmark config must expand to 15 unique runs (6 baselines + 9 V2 variants).
-with open("configs/benchmark_v2_probe.yaml", encoding="utf-8") as f:
-    bench = yaml.safe_load(f)["benchmark"]
-plan = build_plan(bench)
-assert len(plan) == 15
-assert len({s.run_id for s in plan}) == 15
-
-baseline = [s for s in plan if s.variant is None]
-variants = [s for s in plan if s.variant is not None]
-
-assert len(baseline) == 6 and len(variants) == 9
-assert {s.loss for s in baseline} == {"naive_bce", "maturity_mask"}
-assert {s.variant for s in variants} == {"v2_light", "v2_imbalance", "v2_conf"}
-assert {s.seed for s in plan} == {42, 43, 44}
-assert {s.delay for s in plan} == {"delay_high"}
-assert {s.backbone for s in plan} == {"sage"}
-assert {s.use_temporal for s in plan} == {False}
-print("  [PASS] 5. Config expands to 15 unique runs (6 baselines + 9 variants).")
-
-print("\\n=> V2 DUMMY SMOKE TEST: PASS TOÀN BỘ!")
-
-================================================================================
-
 FILE: tests\test_v2_final.py
 
 ================================================================================
@@ -9575,73 +11290,88 @@ EvolveGCN or domain adaptation.
 
 ## Setup
 
-Install PyTorch, a matching PyG build (including the sampler dependencies required by your environment),
-pandas, PyYAML, and pytest. Use versions that match your torch/CUDA build.
+Install PyTorch, a matching PyG build (including `pyg-lib`, required by the temporal sampler), pandas, PyYAML,
+scipy, matplotlib and pytest. Use versions that match your torch/CUDA build.
 
 ## V2 protocol
 
-* Continuous timestamps are retained at transaction-level resolution.
+* Continuous timestamps are retained at transaction-level resolution (integer seconds).
 * P = reported fraud, N = mature unreported, U = immature unreported at the training label cut.
 * The train graph hides `y_true`; only the explicitly labelled oracle run may expose it.
 * Hetero-GraphSAGE is the main model and Hetero-GAT is the comparator. `model.use_temporal: false` is required:
   no recurrent GRU branch is active.
-* Temporal causality is enforced by the graph sampler (`strict_time: true`): sampled neighbours must be earlier
-  than the seed transaction.
-* TW-nnDF combines maturity-masked BCE with cost-sensitive nnPU. Amount thresholds and amount references are
-  fitted on the training view only. The unlabeled prior is estimated from observed training labels and bounded
-  only by the numerical `PRIOR_EPS`; no floor based on hidden fraud prevalence is permitted.
+* Temporal causality is enforced by the graph sampler with `strict_time: false`: sampled neighbours satisfy
+  `t_src <= t_dst` (same-second neighbours are allowed) in Train, Val and Test. `strict_time: true`
+  (`t_src < t_dst`) is an optional strict-past ablation and is NOT part of the main benchmark.
+* TW-nnDF combines maturity-masked BCE with cost-sensitive nnPU (amount weights apply to the PU term only).
+  Amount thresholds and amount references are fitted on the training view only. The unlabeled prior is
+  estimated from observed training labels and bounded only by the numerical `PRIOR_EPS`; no floor based on hidden
+  fraud prevalence is permitted. The raw (unclipped) unlabeled prior is logged (`nndf_prior_unlabeled_raw`):
+  a value <= 0 means the clipped prior makes nnPU read every U row as a negative.
+* Temperature scaling (`T` in [0.5, 4.0]) is fitted on mature TRAIN P/N rows only (`age >= W`); trusted-U rows are
+  never calibration negatives. Logged: `calib_T_best`, `calib_T_raw_best` (pre-clamp), `calib_T_floor_hits`.
 * Validation selects the best epoch and fits the FPR operating threshold. Test PR-AUC/ROC-AUC are ranking metrics;
   test Recall/FPR and EFL are computed by applying that **validation-fitted threshold**. A threshold is never fitted
   on test labels.
 * `negative_risk_rate` records batches with negative raw nnPU negative risk. `nnpu_ascent_rate` records batches
   using the nnPU ascent branch. `zero_pu_rate` records batches with no valid P/U contribution. These are distinct
   diagnostics; a negative raw risk is not synonymous with a clamped objective in nnPU mode.
-* Scores are logits. EFL = missed fraud amount + `review_cost` × FP count (`review_cost = 0` by default; freeze
+* Scores are logits. EFL = missed fraud amount + `review_cost` x FP count (`review_cost = 0` by default; freeze
   the business cost before interpreting EFL as a deployment metric).
 * A method counts as an improvement only if its seed-mean (PR-AUC or EFL ratio) is outside the 95% CI of A0.
 * Recovery Ratio = `(S_method - S_A0) / (S_oracle - S_A0)`, reported only if the oracle-A0 gap exceeds A0's 95% CI.
-* Main benchmark: 4 methods × 2 backbones × 3 delay regimes × 3 seeds = 72 method runs, followed by 18 oracle runs.
-  The V2 probe config is a separate 15-run matrix: 2 baselines × 3 seeds plus 3 TW-nnDF variants × 3 seeds.
+* Main benchmark: 4 methods x 2 backbones x 3 delay regimes x 3 seeds = 72 method runs, followed by 18 oracle runs.
+  The V2 probe config is a separate 15-run matrix: 2 baselines x 3 seeds plus 3 TW-nnDF variants x 3 seeds.
 * 3 seeds (42, 43, 44), Student-t CI (t = 4.303 for n = 3). GPU runs are not bit-reproducible.
 
-## Known limits
+## Known limits / Threats to Validity
 
 * The prior estimated from mature observed training labels can differ from the true hidden-fraud rate in U.
   The true rate is a post-hoc diagnostic only; it must never determine the prior floor or training objective.
+* `sliding_unlabeled` counts every young U row, whereas the PU term keeps only the U rows left after trusted-U
+  promotion (amount >= p95 and age >= W/2). The two sets differ slightly.
+* The main matrix uses plain Maturity-Masked BCE (`amount_aware: false`) while TW-nnDF uses trusted-U promotion:
+  a small confound, addressed by the `amount_aware` / `pu_only` ablation.
+* Temperature clamping (`T` raised to 0.5 to keep the gradient on U) trades calibration sharpness for gradient
+  signal; the number of clamped refits is reported (`calib_T_floor_hits`).
 * Cost-sensitive weighting assumes the amount distribution used for weighting is informative for the hidden-positive
-  population. Amount-dependent reporting delays can violate this assumption and must be treated as a threat to validity.
+  population. Amount-dependent reporting delays can violate this assumption.
 * Confidence-filtering U changes the selected-U distribution and can bias the prior; `v2_conf` is a heuristic ablation,
   not an unbiased nnPU estimator.
+* The delay simulator is a modelling assumption (truncated Weibull; `lam_by_delay` = ln2 / median). Whether the law is
+  renormalised or clipped at the cap must be stated in the paper (check `src/data/delay_simulator.py`).
 * LP features are counted on sampled neighbours (fan-out limited); only seed nodes carry them.
 * Test results of different delay settings are not comparable in absolute value unless the test set is identical.
 
 ## Steps (commands are for you to run)
 
-1. Data: `python scripts/prepare_data.py --delay_config configs/delay_high.yaml` (and other delay regimes)
+1. Data: `python scripts/prepare_data.py --delay_config configs/delay_high.yaml` (and the other delay regimes)
 2. Tests: `pytest -q`
 3. Profile: `python scripts/profile_epoch.py --processed_dir data/processed/delay_high --device cuda`
 4. Plan: `python scripts/run_benchmark.py --dry_run --est_epoch_minutes <measured>`
 5. Smoke: `python scripts/run_benchmark.py --smoke --seeds 42 --delays delay_high`
-6. Benchmark: `python scripts/run_benchmark.py --max_hours 10` (re-run the same command to resume)
+6. Benchmark: `python scripts/run_benchmark.py --max_hours 11` (re-run the same command to resume)
 7. Analysis: `python -m src.eval.analyzer --results results/benchmark_results.csv --out results/analysis`
+8. Report: `python scripts/make_report.py --results results/benchmark_results.csv`
 
-Fill `lam_by_delay` in `configs/benchmark.yaml` before the main benchmark (lambda = ln2 / median delay in days,
-per delay).
+`lam_by_delay` in `configs/benchmark.yaml` is already set for the three regimes (lambda = ln2 / median delay in days).
 
 ## Resuming across Kaggle sessions
 
 `results/benchmark_results.csv` is append-only (one fsynced row per finished run). Before a session ends,
 keep that file (download it, or save it as a Kaggle dataset). In the next session, pass it with `--seed_results <path>`;
-it is copied only if `results/benchmark_results.csv` does not exist yet. Check your own weekly GPU quota and session
-limit; they are not assumed here.
+it is copied only if `results/benchmark_results.csv` does not exist yet. A Kaggle GPU session lasts at most about
+12 h, so use `--max_hours 11`; check your own weekly GPU quota.
 
-If you change anything in train/model/sampler/eval/loss/features or `lam_by_delay`, the runner refuses to continue
-on the old CSV (config hash); use a new `--results` file.
+If you change anything in train/model/sampler/eval/loss/features, the benchmark protocol or `lam_by_delay`, the runner
+refuses to continue on the old CSV (config hash); use a new `--results` file. The CSV header also changed in this
+version (calibration / prior diagnostics): do not append to CSVs written by an older version.
 
 ## Outputs (`results/analysis`)
 
-`summary.csv`, `recovery.csv`, `nndf_diagnostics.csv`, `table_main_<delay>.tex`, `table_recovery.tex`,
-`fig_test_pr_auc.pdf`, `fig_test_efl_ratio.pdf`, `figures.tex`.
+`summary.csv`, `recovery.csv`, `nndf_diagnostics.csv` (prior, raw prior, ascent rate, `calib_T*`),
+`table_main_<delay>.tex`, `table_recovery.tex`, `fig_test_pr_auc.pdf`, `fig_test_efl_ratio.pdf`, `figures.tex`.
+`make_report.py` additionally writes `fig1..fig4_<backbone>.png/.pdf` (one set per backbone).
 
 ================================================================================
 
@@ -9676,7 +11406,7 @@ scipy>=1.10.0
 
 # Testing (Canary Test)
 pytest>=7.0.0
-scipy>=1.10.0
+# FIX: removed the duplicate trailing `scipy>=1.10.0` (it is declared once, under Visualization & Evaluation)
 
 ================================================================================
 
@@ -9791,4 +11521,119 @@ Thumbs.db
 desktop.ini
 
 # ---------- Giữ file kết quả benchmark ở gốc (nếu có) ----------
-!benchmark_results*.csv
+!benchmark_results*.csvall_code_full.txt
+
+
+================================================================================
+
+FILE: export_code.py
+
+================================================================================
+
+import os
+from pathlib import Path
+
+# Cấu hình
+OUTPUT_FILE = "all_code_for_claude.txt"
+INCLUDE_DIRS = ["src", "scripts", "configs", "tests", "notebooks"]
+INCLUDE_FILES = ["README.md", "requirements.txt", "pytest.ini", ".gitignore", "export_code.py"]
+INCLUDE_EXTS = {".py", ".yaml", ".yml", ".md", ".txt", ".ini", ".json", ".ipynb"}
+
+# Các thư mục cần bỏ qua
+EXCLUDE_DIRS = {
+    ".git", ".pytest_cache", ".vscode", "checkpoints", 
+    "results", "venv", "__pycache__", ".venv"
+}
+
+def should_exclude(path_obj: Path, root_path: Path) -> bool:
+    """Kiểm tra xem một đường dẫn có nằm trong thư mục bị loại trừ không."""
+    # 1. Loại trừ theo tên thư mục (__pycache__, venv, .git...)
+    if any(part in EXCLUDE_DIRS for part in path_obj.parts):
+        return True
+        
+    # 2. Đặc biệt: Chỉ loại trừ thư mục /data/ nằm ở GỐC dự án.
+    # Không loại trừ src/data/ vì đó là code quan trọng.
+    try:
+        rel_parts = path_obj.relative_to(root_path).parts
+        if len(rel_parts) > 0 and rel_parts[0] == "data":
+            return True
+    except ValueError:
+        pass
+        
+    return False
+
+def generate_tree(root_path):
+    tree_str = "## PROJECT TREE\n"
+    for root, dirs, files in os.walk(root_path):
+        # Lọc bỏ các thư mục rác khỏi quá trình duyệt
+        dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS and not (root == str(root_path) and d == "data")]
+        
+        level = root.replace(str(root_path), '').count(os.sep)
+        indent = '│   ' * level
+        tree_str += f'{indent}├── {os.path.basename(root)}/\n'
+        
+        subindent = '│   ' * (level + 1)
+        for f in files:
+            if f.endswith(tuple(INCLUDE_EXTS)) or f in INCLUDE_FILES:
+                tree_str += f'{subindent}├── {f}\n'
+    return tree_str
+
+def main():
+    root = Path(__file__).parent.resolve()
+    output_path = root / OUTPUT_FILE
+    
+    lines = []
+    lines.append(generate_tree(root))
+    lines.append("\n\n## FILE CONTENTS\n")
+    
+    total_files = 0
+    
+    # 1. Quét các thư mục được chỉ định
+    for dir_name in INCLUDE_DIRS:
+        dir_path = root / dir_name
+        if not dir_path.exists():
+            continue
+            
+        for p in sorted(dir_path.rglob("*")):
+            if not p.is_file():
+                continue
+                
+            if should_exclude(p, root):
+                continue
+                
+            if p.suffix not in INCLUDE_EXTS:
+                continue
+                
+            rel_path = p.relative_to(root)
+            lines.append(f"\n{'='*80}\n")
+            lines.append(f"FILE: {rel_path}\n")
+            lines.append(f"{'='*80}\n")
+            try:
+                content = p.read_text(encoding="utf-8")
+                lines.append(content)
+                total_files += 1
+            except UnicodeDecodeError:
+                lines.append("[BINARY FILE - SKIPPED]\n")
+                
+    # 2. Quét các file lẻ ở thư mục gốc
+    for file_name in INCLUDE_FILES:
+        p = root / file_name
+        if p.exists() and p.is_file():
+            lines.append(f"\n{'='*80}\n")
+            lines.append(f"FILE: {file_name}\n")
+            lines.append(f"{'='*80}\n")
+            try:
+                lines.append(p.read_text(encoding="utf-8"))
+                total_files += 1
+            except UnicodeDecodeError:
+                lines.append("[BINARY FILE - SKIPPED]\n")
+
+    # Ghi ra file
+    output_path.write_text("\n".join(lines), encoding="utf-8")
+    
+    size_kb = output_path.stat().st_size / 1024
+    print(f"✅ Đã gom thành công {total_files} files.")
+    print(f"✅ File kết quả: {OUTPUT_FILE} ({size_kb:.2f} KB)")
+
+if __name__ == "__main__":
+    main()

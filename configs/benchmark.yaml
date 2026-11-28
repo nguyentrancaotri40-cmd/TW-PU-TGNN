@@ -1,15 +1,22 @@
+# =====================================================================
+# FILE: configs/benchmark.yaml
+# TRẠNG THÁI: ĐÃ SỬA
+#  - ablation_nogru (dead: use_temporal=false => trùng run_id với main_sage, bật lên sẽ ValueError) -> ablation_pu_only
+#  - max_hours 28 -> 11 (một session Kaggle GPU tối đa ~12 h; tổng quota tuần vẫn do bạn kiểm soát qua nhiều lần resume)
+# =====================================================================
 benchmark:
   seeds: [42, 43, 44]
   # Each delay name = a folder data/processed/<name>, produced by
   #   python scripts/prepare_data.py --delay_config configs/<name>.yaml
   delays: [delay_low, delay_high, delay_very_high]
   backbone: sage
-  # Kaggle quota guard: the runner stops cleanly before this many hours (CLI --max_hours overrides it).
+  # Per INVOCATION guard: the runner stops cleanly before this many hours (CLI --max_hours overrides it).
+  # A Kaggle GPU session lasts at most ~12 h, so stay below it and re-run the same command to resume.
   # Group order below = priority: the 72 method runs first, the 18 oracle runs last.
-  max_hours: 28.0
+  max_hours: 11.0
   lam_by_delay:                 # ln2 / median of the truncated Weibull at the reference amount
     delay_low: 0.324            # median ~2.14 d  (scale 3,  shape 1.3, cap 7)
-    delay_high: 0.080           # median ~8.68 d (scale 12, shape 1.3, cap 30)
+    delay_high: 0.080           # median ~8.68 d  (scale 12, shape 1.3, cap 30)
     delay_very_high: 0.040      # median ~17.27 d (scale 27, shape 1.3, cap 45)
   groups:
     main_sage:                  # 4 methods x 3 delays x 3 seeds = 36 runs (naive_bce = A0)
@@ -39,11 +46,15 @@ benchmark:
       losses: [naive_bce]
       lp: true
       use_temporal: false
-    ablation_nogru:
+    ablation_pu_only:           # Ablation: PU-only TW-nnDF (no BCE term) vs the hybrid main method
       enabled: false
-      losses: [naive_bce, tw_nndf]
+      backbone: sage
+      losses: [tw_nndf]
       lp: false
       use_temporal: false
+      variants:
+        pu_only:
+          variant: pu_only
     prior_sensitivity:
       enabled: false
       losses: [tw_nndf]

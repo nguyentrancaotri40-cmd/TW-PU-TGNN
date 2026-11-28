@@ -1,3 +1,11 @@
+# =====================================================================
+# FILE: src/eval/analyzer.py
+# TRẠNG THÁI: ĐÃ SỬA
+#  - NNDF_COLS: + calib_T_*, nndf_prior_pooled/unlabeled_raw, và 3 cột *_mean đã có trong RESULT_COLUMNS nhưng
+#    trước đây không bao giờ vào nndf_diagnostics.csv
+#  - method_label: chỉ gắn "(no temporal module)" khi các cell LẪN có/không temporal (V2: không còn nhãn thừa)
+#  - main(): in diagnostics (prior, T) ra console
+# =====================================================================
 """Aggregate benchmark_results.csv: 95% CI over seeds, verdict vs A0, Recovery Ratio, LaTeX tables and figures.
 
 Rules implemented (pre-registered, see README):
@@ -16,7 +24,7 @@ import csv
 import math
 import sys
 from pathlib import Path
-from typing import Any, Mapping, NamedTuple, Sequence
+from typing import Any, Iterable, Mapping, NamedTuple, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -48,9 +56,12 @@ PRIMARY = ("test_pr_auc", "test_efl_ratio")
 DIAG_COLS = ("test_fpr_at_valthr", "test_recall_at_valthr", "val_pr_auc", "best_epoch", "epochs_run",
              "train_seconds", "peak_vram_alloc_mb")
 NNDF_COLS = (
-    "nndf_prior", "nndf_prior_estimated", "diag_true_fraud_rate_in_U", "nndf_clamped_best",
+    "nndf_prior", "nndf_prior_estimated", "nndf_prior_pooled", "nndf_prior_unlabeled_raw",
+    "diag_true_fraud_rate_in_U", "nndf_clamped_best",
     "nndf_clamped_mean", "nndf_neg_risk_raw_best", "nndf_pos_risk_best", "n_empty_batches_total",
     "nndf_negative_risk_rate", "nndf_ascent_rate", "nndf_zero_pu_rate",
+    "nndf_prior_used_mean", "nndf_u_kept_frac_mean", "nndf_pu_loss_mean",
+    "calib_T_best", "calib_T_raw_best", "calib_T_floor_hits",
 )
 LABELS = {"naive_bce": "A0 Naive BCE", "maturity_mask": "Maturity Masking", "delay_ipw": "Delay-IPW",
           "tw_nndf": "TW-nnDF", "oracle": r"Oracle ($y_{\mathrm{true}}$)"}
@@ -144,6 +155,11 @@ def _oracle(c: Cell) -> Cell:
 
 def _sort_key(c: Cell) -> tuple:
     return (c.delay, c.backbone, _ORDER.get(c.loss, 5), not c.use_temporal, c.lp, c.variant or "")
+
+
+def _mixed_temporal(cells: Iterable[Cell]) -> bool:
+    """True only when the cells mix runs with and without the temporal module (then the label matters)."""
+    return len({c.use_temporal for c in cells}) > 1
 
 
 def summarise(values: Mapping[Cell, Mapping[str, Sequence[float]]]) -> dict[tuple[Cell, str], dict[str, float]]:
@@ -245,13 +261,13 @@ def _esc(s: str) -> str:
     return s
 
 
-def method_label(c: Cell, latex: bool = True) -> str:
+def method_label(c: Cell, latex: bool = True, mark_no_temporal: bool = True) -> str:
     base = LABELS.get(c.loss, _esc(c.loss)) if latex else c.loss
     if c.variant:
         base += f" [{_esc(c.variant) if latex else c.variant}]"
     if c.lp:
         base += " + LP feat."
-    if not c.use_temporal:
+    if mark_no_temporal and not c.use_temporal:
         base += " (no temporal module)"
     if c.backbone != "sage":
         base += f" [{c.backbone}]"
@@ -267,6 +283,7 @@ def _fmt(s: Mapping[str, float]) -> str:
 def main_table_tex(delay: str, summ: Mapping[tuple[Cell, str], Mapping[str, float]],
                    comp: Mapping[tuple[Cell, str], Mapping[str, Any]], prereg: str) -> str:
     cells = sorted({c for (c, _m) in summ if c.delay == delay}, key=_sort_key)
+    mark = _mixed_temporal(cells)
     metrics = list(METRICS)
     best: dict[str, Cell] = {}
     for m in metrics:
@@ -300,7 +317,7 @@ def main_table_tex(delay: str, summ: Mapping[tuple[Cell, str], Mapping[str, floa
             if best.get(m) == c:
                 txt = r"\textbf{" + txt + "}"
             cols.append(txt)
-        lines.append(method_label(c) + " & " + " & ".join(cols) + r" \\")
+        lines.append(method_label(c, mark_no_temporal=mark) + " & " + " & ".join(cols) + r" \\")
     lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     return "\n".join(lines) + "\n"
 
@@ -311,6 +328,7 @@ def recovery_table_tex(rec: Sequence[Mapping[str, Any]], prereg: str) -> str:
         keyed.setdefault(
             (r["delay"], r["loss"], r["backbone"], r["use_temporal"], r["lp"], r.get("variant")), {}
         )[r["metric"]] = r
+    mark = len({k[3] for k in keyed}) > 1       # use_temporal is the 4th key element
 
     def cell_txt(r: Mapping[str, Any] | None) -> str:
         return "--" if r is None else (f"{r['value']:.2f}" if r["reported"] else "n/r")
@@ -327,7 +345,8 @@ def recovery_table_tex(rec: Sequence[Mapping[str, Any]], prereg: str) -> str:
         keyed.items(), key=lambda kv: _sort_key(Cell(*kv[0]))
     ):
         c = Cell(delay, loss, bb, tmp, lp, variant)
-        lines.append(f"{_esc(delay)} & {method_label(c)} & {cell_txt(d.get('test_pr_auc'))} & {cell_txt(d.get('test_efl_ratio'))} \\\\")
+        lines.append(f"{_esc(delay)} & {method_label(c, mark_no_temporal=mark)} & "
+                     f"{cell_txt(d.get('test_pr_auc'))} & {cell_txt(d.get('test_efl_ratio'))} \\\\")
     lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     return "\n".join(lines) + "\n"
 
@@ -345,6 +364,7 @@ def plot_metric(summ: Mapping[tuple[Cell, str], Mapping[str, float]], metric: st
     delays = sorted({c.delay for (c, m) in summ if m == metric})
     if not delays:
         return False
+    mark = _mixed_temporal({c for (c, _m) in summ})
     fig, axes = plt.subplots(1, len(delays), figsize=(4.2 * len(delays), 3.4), squeeze=False)
     for ax, delay in zip(axes[0], delays):
         cells = sorted({c for (c, m) in summ if m == metric and c.delay == delay}, key=_sort_key, reverse=True)
@@ -357,7 +377,7 @@ def plot_metric(summ: Mapping[tuple[Cell, str], Mapping[str, float]], metric: st
         if a0 and math.isfinite(a0[0]["ci_low"]):
             ax.axvspan(a0[0]["ci_low"], a0[0]["ci_high"], color="#999999", alpha=0.2)
         ax.set_yticks(range(len(cells)))
-        ax.set_yticklabels([method_label(c, latex=False) for c in cells], fontsize=8)
+        ax.set_yticklabels([method_label(c, latex=False, mark_no_temporal=mark) for c in cells], fontsize=8)
         ax.set_title(delay, fontsize=10)
         ax.set_xlabel(METRICS[metric][0] + (" (higher is better)" if METRICS[metric][1] else " (lower is better)"))
         ax.grid(axis="x", alpha=0.3)
@@ -392,8 +412,9 @@ def run_analysis(rows: Sequence[Mapping[str, Any]], out_dir: str | Path, *, plot
     if any(len(v) < 2 for d in values.values() for v in d.values() if v):
         warns.append("some cells have fewer than 2 seeds: no CI, no verdict")
     summ, comp, rec, diag = summarise(values), compare_to_naive(values), recovery_table(values), nndf_diagnostics(parsed)
+    mark = _mixed_temporal(values)
 
-    summary_rows = [{"delay": c.delay, "method": method_label(c, latex=False), "loss": c.loss,
+    summary_rows = [{"delay": c.delay, "method": method_label(c, latex=False, mark_no_temporal=mark), "loss": c.loss,
                      "variant": c.variant or "", "backbone": c.backbone,
                      "use_temporal": c.use_temporal, "lp": c.lp, "metric": m, **s,
                      "verdict": comp.get((c, m), {}).get("verdict", "")} for (c, m), s in sorted(summ.items(), key=lambda kv: (_sort_key(kv[0][0]), kv[0][1]))]
@@ -440,6 +461,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     for r in res["recovery"]:
         if not r["reported"]:
             print(f"   n/r {r['delay']:<12} {r['loss']:<14} {r['metric']:<14} {r['reason']}")
+    for d in res["nndf"]:
+        print(f"   nndf {d['delay']:<16} {d['backbone']:<5} {str(d['variant']):<12} "
+              f"prior={d['nndf_prior']:.4f} raw_pi_U={d['nndf_prior_unlabeled_raw']:.4f} "
+              f"true_in_U(diag)={d['diag_true_fraud_rate_in_U']:.4f} ascent={d['nndf_ascent_rate']:.2f} "
+              f"T={d['calib_T_best']:.3f} T_raw={d['calib_T_raw_best']:.3f} floor_hits={d['calib_T_floor_hits']:.1f}")
     print(f"[analyzer] wrote {len(res['files'])} files to {args.out}")
     return 0
 

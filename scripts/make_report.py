@@ -1,19 +1,23 @@
 # =====================================================================
 # FILE: scripts/make_report.py
-# TRẠNG THÁI: ĐÃ SỬA (đường dẫn mặc định: hết lặp "results/results" khi chạy local;
-#                     trên Kaggle tìm cả <repo>/results và /kaggle/working/results, loại trùng)
+# TRẠNG THÁI: ĐÃ SỬA cho V2 (2 backbone, không GRU)
+#  - vẽ RIÊNG từng backbone (trước: SAGE/GAT trùng nhãn trên cùng trục, A0 CI chỉ lấy cell đầu tiên)
+#  - band CI của A0 không còn đòi use_temporal (V2 luôn False => trước đây không bao giờ có band)
+#  - "(no GRU)" + hatch chỉ khi các cell lẫn có/không temporal; nhãn có thêm [variant]
+#  - bảng stdout có cột backbone; in thêm diagnostics prior / T
 # =====================================================================
 #!/usr/bin/env python
 """Final report: merge benchmark CSVs, 300-dpi PNG figures (+PDF), LaTeX tables printed to stdout.
 
     python scripts/make_report.py                       # defaults: <repo>/results (+ /kaggle/working/results on Kaggle)
-    python scripts/make_report.py --results results/benchmark_results_nnpu.csv --fig_dir figures
+    python scripts/make_report.py --results results/benchmark_results.csv --fig_dir figures
 
-Pass --results explicitly when V1 (clamp) and V1.5 (nnpu) CSVs both exist: run_id of tw_nndf is the same in both,
-and the analyzer keeps the LAST row per run_id, so a blind glob would let V1.5 silently replace V1.
+Pass --results explicitly when several CSVs exist (V1 / V1.5 / V2): run_id of tw_nndf can be the same across
+them, and the analyzer keeps the LAST row per run_id, so a blind glob could let one protocol silently replace another.
 
 All statistics come from src.eval.analyzer (same CI / verdict / Recovery-Ratio rules as the pre-registration).
-Colour follows the METHOD (Okabe-Ito, colour-blind safe); no-GRU variants are hatched; individual seeds are shown.
+Figures are drawn PER BACKBONE (fig*_<backbone>.png/.pdf). Colour follows the METHOD (Okabe-Ito, colour-blind
+safe); individual seeds are shown.
 """
 from __future__ import annotations
 
@@ -35,7 +39,7 @@ try:
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
-    import numpy as np
+    import numpy as np  # noqa: F401
     import pandas as pd
 except ImportError as exc:  # pragma: no cover
     raise SystemExit(f"Missing package '{exc.name}'. Install it with: pip install {exc.name}")
@@ -52,19 +56,23 @@ SHORT = {"naive_bce": "A0", "maturity_mask": "Maturity\nMask", "delay_ipw": "Del
          "oracle": "Oracle"}
 SHADES = ["#BBBBBB", "#666666", "#222222"]
 KAGGLE_ROOT = Path("/kaggle/working")
+_STATE = {"mark_no_gru": False}      # True only when the report mixes runs with and without the temporal module
 
 
 def style(c: A.Cell) -> tuple[str, str, str, str]:
     """(label, colour, hatch, marker): colour follows the method, never its rank."""
     key = "lp" if (c.lp and c.loss == "naive_bce") else c.loss
     label = "A0\n+LP" if key == "lp" else SHORT.get(c.loss, c.loss)
-    if not c.use_temporal:
+    if c.variant:
+        label += f"\n[{c.variant}]"
+    no_gru = _STATE["mark_no_gru"] and not c.use_temporal
+    if no_gru:
         label += "\n(no GRU)"
-    return label, COLORS.get(key, "#999999"), "" if c.use_temporal else "//", MARKERS.get(key, "o")
+    return label, COLORS.get(key, "#999999"), "//" if no_gru else "", MARKERS.get(key, "o")
 
 
 def _delays(names: set[str]) -> list[str]:
-    return sorted(names, key=lambda d: (0 if "low" in d else 1 if "high" in d else 2, d))
+    return sorted(names, key=lambda d: (0 if "low" in d and "very" not in d else 1 if d == "delay_high" else 2, d))
 
 
 def _half(s: dict[str, float]) -> float:
@@ -79,7 +87,7 @@ def _save(fig: Any, path: Path, prereg: str) -> None:
     plt.close(fig)
 
 
-def figure_bars(values: dict, summ: dict, comp: dict, metric: str, path: Path, prereg: str) -> None:
+def figure_bars(values: dict, summ: dict, comp: dict, metric: str, path: Path, prereg: str, tag: str = "") -> None:
     header, higher = A.METRICS[metric]
     delays = _delays({c.delay for c in values})
     n_seeds = sorted({len(v[metric]) for v in values.values() if v.get(metric)})
@@ -94,8 +102,9 @@ def figure_bars(values: dict, summ: dict, comp: dict, metric: str, path: Path, p
             ax.scatter([x] * len(values[c][metric]), values[c][metric], s=9, color="black", zorder=4)
             if comp.get((c, metric), {}).get("verdict") == "improves":
                 ax.annotate("†", (x, s["mean"] + _half(s)), ha="center", va="bottom", fontsize=12)
-        a0 = [c for c in cells if A._kind(c) == "a0" and c.use_temporal]
-        if a0 and math.isfinite(summ[(a0[0], metric)]["ci_low"]):
+
+        a0 = [c for c in cells if A._kind(c) == "a0"]
+        if a0 and (a0[0], metric) in summ and math.isfinite(summ[(a0[0], metric)]["ci_low"]):
             s0 = summ[(a0[0], metric)]
             ax.axhspan(s0["ci_low"], s0["ci_high"], color="#999999", alpha=0.2, zorder=0)
             ax.axhline(s0["mean"], color="#555555", ls="--", lw=0.8, zorder=1)
@@ -105,7 +114,8 @@ def figure_bars(values: dict, summ: dict, comp: dict, metric: str, path: Path, p
         ax.margins(y=0.15)
         ax.grid(axis="y", alpha=0.3, zorder=0)
     axes[0][0].set_ylabel(f"Test {header} ({'higher' if higher else 'lower'} is better)")
-    fig.suptitle(f"Test {header} by method (mean ± 95% CI, Student-t, n = {'/'.join(map(str, n_seeds))} seeds)", y=1.0)
+    fig.suptitle(f"Test {header} by method{f' [{tag}]' if tag else ''} "
+                 f"(mean ± 95% CI, Student-t, n = {'/'.join(map(str, n_seeds))} seeds)", y=1.0)
     fig.tight_layout(rect=(0, 0.08, 1, 0.97))
     fig.legend(handles=[Patch(facecolor="#999999", alpha=0.3, label="A0 95% CI"),
                         Line2D([], [], marker="o", color="black", ls="", ms=3, label="individual seeds"),
@@ -114,7 +124,7 @@ def figure_bars(values: dict, summ: dict, comp: dict, metric: str, path: Path, p
     _save(fig, path, prereg)
 
 
-def figure_lines(values: dict, summ: dict, path: Path, prereg: str) -> None:
+def figure_lines(values: dict, summ: dict, path: Path, prereg: str, tag: str = "") -> None:
     delays = _delays({c.delay for c in values})
     xs = {d: i for i, d in enumerate(delays)}
     fig, axes = plt.subplots(1, 2, figsize=(9.2, 4.0))
@@ -122,15 +132,17 @@ def figure_lines(values: dict, summ: dict, path: Path, prereg: str) -> None:
         header, higher = A.METRICS[metric]
         fams: dict[tuple, list[A.Cell]] = {}
         for c in values:
-            fams.setdefault((c.loss, c.lp, c.use_temporal, c.backbone), []).append(c)
+            fams.setdefault((c.loss, c.lp, c.use_temporal, c.backbone, c.variant), []).append(c)
         for cells in fams.values():
-            pts = sorted((xs[c.delay], summ[(c, metric)]) for c in cells if (c, metric) in summ)
+            pts = sorted(((xs[c.delay], summ[(c, metric)]) for c in cells if (c, metric) in summ),
+                         key=lambda p: p[0])
             if not pts:
                 continue
             label, color, _, marker = style(cells[0])
+            dashed = _STATE["mark_no_gru"] and not cells[0].use_temporal
             ax.errorbar([p[0] for p in pts], [p[1]["mean"] for p in pts], yerr=[_half(p[1]) for p in pts],
                         color=color, marker=marker, ms=6, lw=1.4, capsize=3,
-                        ls="-" if cells[0].use_temporal else "--", label=label.replace("\n", " "))
+                        ls="--" if dashed else "-", label=label.replace("\n", " "))
         ax.set_xticks(range(len(delays)))
         ax.set_xticklabels([d.replace("_", " ") for d in delays])
         ax.set_xlim(-0.3, len(delays) - 0.7)
@@ -139,24 +151,31 @@ def figure_lines(values: dict, summ: dict, path: Path, prereg: str) -> None:
         ax.set_title(header)
         ax.grid(alpha=0.3)
         ax.legend(frameon=False, fontsize=7)
-    fig.suptitle("Effect of the delay regime (mean ± 95% CI)", y=1.0)
+    fig.suptitle(f"Effect of the delay regime{f' [{tag}]' if tag else ''} (mean ± 95% CI)", y=1.0)
     fig.tight_layout()
     _save(fig, path, prereg)
 
 
-def figure_recovery(rec: Sequence[dict], path: Path, prereg: str) -> bool:
+def _fam(r: dict) -> tuple:
+    return (r["loss"], r["lp"], r["use_temporal"], r["backbone"], r.get("variant"))
+
+
+def _fam_cell(f: tuple) -> A.Cell:
+    return A.Cell("", f[0], f[3], f[2], f[1], f[4])
+
+
+def figure_recovery(rec: Sequence[dict], path: Path, prereg: str, tag: str = "") -> bool:
     if not rec:
         return False
     delays = _delays({r["delay"] for r in rec})
     fig, axes = plt.subplots(1, 2, figsize=(9.2, 4.0))
     for ax, metric in zip(axes, A.PRIMARY):
         rows = [r for r in rec if r["metric"] == metric]
-        fams = sorted({(r["loss"], r["lp"], r["use_temporal"], r["backbone"]) for r in rows},
-                      key=lambda f: A._sort_key(A.Cell("", f[0], f[3], f[2], f[1])))
+        fams = sorted({_fam(r) for r in rows}, key=lambda f: A._sort_key(_fam_cell(f)))
         width = 0.8 / max(len(delays), 1)
         for j, d in enumerate(delays):
             for i, f in enumerate(fams):
-                r = next((q for q in rows if q["delay"] == d and (q["loss"], q["lp"], q["use_temporal"], q["backbone"]) == f), None)
+                r = next((q for q in rows if q["delay"] == d and _fam(q) == f), None)
                 if r is None:
                     continue
                 x = i + (j - (len(delays) - 1) / 2) * width
@@ -167,13 +186,13 @@ def figure_recovery(rec: Sequence[dict], path: Path, prereg: str) -> bool:
         ax.axhline(0, color="black", lw=0.8)
         ax.axhline(1, color="#009E73", ls="--", lw=0.9)
         ax.set_xticks(range(len(fams)))
-        ax.set_xticklabels([style(A.Cell("", f[0], f[3], f[2], f[1]))[0] for f in fams], fontsize=7.5)
+        ax.set_xticklabels([style(_fam_cell(f))[0] for f in fams], fontsize=7.5)
         ax.set_ylabel("Recovery Ratio (0 = A0, 1 = oracle)")
         ax.set_title(A.METRICS[metric][0])
         ax.grid(axis="y", alpha=0.3)
         ax.legend(handles=[Patch(facecolor=SHADES[j % 3], edgecolor="black", label=d.replace("_", " ")) for j, d in enumerate(delays)],
                   frameon=False, fontsize=7)
-    fig.suptitle("Recovery Ratio (n/r: oracle-A0 gap inside A0's 95% CI; not clipped)", y=1.0)
+    fig.suptitle(f"Recovery Ratio{f' [{tag}]' if tag else ''} (n/r: oracle-A0 gap inside A0's 95% CI; not clipped)", y=1.0)
     fig.tight_layout()
     _save(fig, path, prereg)
     return True
@@ -226,22 +245,37 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     values = A.collect_values(A.clean_rows(rows)[0])
     summ, comp, rec, prereg = res["summary"], res["comparison"], res["recovery"], res["prereg"]
+    _STATE["mark_no_gru"] = A._mixed_temporal(values)
 
     print(f"[report] {len(files)} file(s), {res['n_runs']} ok runs | pre-registration: {prereg.upper()}")
     for f in files:
         print(f"[report] using {f}")
     for w in res["warnings"]:
         print(f"[report] WARNING: {w}")
-    figure_bars(values, summ, comp, "test_pr_auc", fig_dir / "fig1_pr_auc_bars.png", prereg)
-    figure_bars(values, summ, comp, "test_efl_ratio", fig_dir / "fig2_efl_bars.png", prereg)
-    figure_lines(values, summ, fig_dir / "fig3_delay_lines.png", prereg)
-    figure_recovery(rec, fig_dir / "fig4_recovery.png", prereg)
 
-    tab = pd.DataFrame([{"delay": c.delay, "method": A.method_label(c, latex=False).replace("\n", " "), "metric": m,
-                         "n": int(s["n"]), "mean": round(s["mean"], 4), "ci_half": round(s["half"], 4),
+    for bb in sorted({c.backbone for c in values}):
+        v = {c: d for c, d in values.items() if c.backbone == bb}
+        s = {k: x for k, x in summ.items() if k[0].backbone == bb}
+        cp = {k: x for k, x in comp.items() if k[0].backbone == bb}
+        rc = [x for x in rec if x["backbone"] == bb]
+        figure_bars(v, s, cp, "test_pr_auc", fig_dir / f"fig1_pr_auc_bars_{bb}.png", prereg, bb)
+        figure_bars(v, s, cp, "test_efl_ratio", fig_dir / f"fig2_efl_bars_{bb}.png", prereg, bb)
+        figure_lines(v, s, fig_dir / f"fig3_delay_lines_{bb}.png", prereg, bb)
+        figure_recovery(rc, fig_dir / f"fig4_recovery_{bb}.png", prereg, bb)
+
+    tab = pd.DataFrame([{"delay": c.delay, "backbone": c.backbone,
+                         "method": A.method_label(c, latex=False, mark_no_temporal=_STATE["mark_no_gru"]).replace("\n", " "),
+                         "metric": m, "n": int(s["n"]), "mean": round(s["mean"], 4), "ci_half": round(s["half"], 4),
                          "verdict": comp.get((c, m), {}).get("verdict", "")}
                         for (c, m), s in summ.items() if m in A.PRIMARY])
-    print("\n" + tab.sort_values(["delay", "metric", "method"]).to_string(index=False))
+    print("\n" + tab.sort_values(["delay", "backbone", "metric", "method"]).to_string(index=False))
+    if res["nndf"]:
+        diag = pd.DataFrame(res["nndf"])[["delay", "backbone", "variant", "n_seeds", "nndf_prior",
+                                          "nndf_prior_unlabeled_raw", "diag_true_fraud_rate_in_U",
+                                          "nndf_ascent_rate", "nndf_zero_pu_rate", "calib_T_best",
+                                          "calib_T_raw_best", "calib_T_floor_hits"]]
+        print("\n" + "=" * 24 + " TW-nnDF diagnostics " + "=" * 24)
+        print(diag.round(4).to_string(index=False))
     print("\n" + "=" * 30 + " LaTeX " + "=" * 30)
     for f in sorted(out_dir.glob("table_*.tex")):
         print(f"% ---- {f.name} ----")

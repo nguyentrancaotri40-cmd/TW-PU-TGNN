@@ -25,4 +25,4 @@ scipy>=1.10.0
 
 # Testing (Canary Test)
 pytest>=7.0.0
-scipy>=1.10.0
+# FIX: removed the duplicate trailing `scipy>=1.10.0` (it is declared once, under Visualization & Evaluation)

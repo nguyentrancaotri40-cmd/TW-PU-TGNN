@@ -1,8 +1,8 @@
 import inspect
 import math
-
-import pytest
 import torch
+import yaml
+import pytest
 import torch.nn.functional as F
 
 from src.losses import PNU_N, PNU_P, PNU_U
@@ -13,6 +13,8 @@ from src.losses.maturity_mask import (
     MaturityMaskedBCELoss, MaturityMaskLoss, trusted_negative_mask,
 )
 from src.losses.tw_nndf import HybridTWnnDFLoss, TimeWindowNNDFLoss
+from src.graph.builder import PNU_CODES
+from scripts.run_benchmark import build_plan
 
 KEYS = ("pos_risk", "neg_risk_raw", "clamped", "ascent")
 
@@ -198,7 +200,8 @@ def test_tracker_sees_only_mature_train_rows_not_u_rows():
         f = f.clone()
         f[pnu == PNU_U] += u_shift  # only the U rows change
         t = MatureTemperatureTracker()
-        run(HybridTWnnDFLoss(0.1, calibrator=t), f.requires_grad_(True), y, pnu, age, view, amt)
+        # FIX: maturity_window_days=30.0 is now required whenever a calibrator is passed
+        run(HybridTWnnDFLoss(0.1, calibrator=t, maturity_window_days=30.0), f.requires_grad_(True), y, pnu, age, view, amt)
         return t
 
     a, b = collected(0.0), collected(5.0)
@@ -211,7 +214,8 @@ def test_tracker_sees_only_mature_train_rows_not_u_rows():
 def test_validation_style_calls_cannot_change_T():
     f, y, pnu, age, view, amt = make()
     t = MatureTemperatureTracker()
-    loss = HybridTWnnDFLoss(0.1, calibrator=t)
+    # FIX: maturity_window_days=30.0 is now required whenever a calibrator is passed
+    loss = HybridTWnnDFLoss(0.1, calibrator=t, maturity_window_days=30.0)
     with torch.no_grad():
         run(loss, f, y, pnu, age, view, amt)
     assert t.n_collected == 0
@@ -243,7 +247,8 @@ def test_fit_on_mature_ignores_young_rows():
 def test_refit_changes_the_pu_term_input():
     f, y, pnu, age, view, amt = make()
     t = MatureTemperatureTracker()
-    loss = HybridTWnnDFLoss(0.1, calibrator=t)
+    # FIX: maturity_window_days=30.0 is now required whenever a calibrator is passed
+    loss = HybridTWnnDFLoss(0.1, calibrator=t, maturity_window_days=30.0)
     run(loss, f, y, pnu, age, view, amt)
     r1 = float(loss.last_risks["neg_risk_raw"])
     with torch.no_grad():
@@ -274,8 +279,9 @@ def test_tiny_training_loop_with_epoch_refits_is_finite():
     x[pnu == PNU_P] += 1.5
     lin = torch.nn.Linear(5, 1)
     opt = torch.optim.Adam(lin.parameters(), lr=1e-2)
+    # FIX: maturity_window_days=30.0 is now required whenever a calibrator is passed
     loss_fn = HybridTWnnDFLoss(0.1, amount_weighted=True, amount_ref=10.0, calibrator=MatureTemperatureTracker(),
-                               sliding_prior=_table())
+                               maturity_window_days=30.0, sliding_prior=_table())
     for step in range(40):
         opt.zero_grad()
         loss = run(loss_fn, lin(x).squeeze(1), y, pnu, age, view, amt)
@@ -284,3 +290,83 @@ def test_tiny_training_loop_with_epoch_refits_is_finite():
         opt.step()
         if step % 10 == 9:
             assert 0.25 <= loss_fn.end_epoch() <= 4.0
+
+
+# ------------------------------------------------------------------ V2 Dummy Assertions -----------------------
+def test_v2_dummy_assertions():
+    """Kiểm tra nhanh các logic của V2 (chuyển từ test_v2_dummy.py)."""
+    PNU_P_local, PNU_U_local, PNU_N_local = PNU_CODES["P"], PNU_CODES["U"], PNU_CODES["N"]
+
+    def make_batch(n_p=2, n_n=2, n_u=6, u_logit=0.0):
+        n = n_p + n_n + n_u
+        pnu = torch.cat([
+            torch.full((n_p,), PNU_P_local),
+            torch.full((n_n,), PNU_N_local),
+            torch.full((n_u,), PNU_U_local),
+        ]).long()
+        y = (pnu == PNU_P_local).long()
+        age = torch.rand(n) * 10
+        view = torch.ones(n, dtype=torch.bool)
+        logits = torch.randn(n)
+        logits[pnu == PNU_U_local] = u_logit
+        return logits, y, pnu, age, view
+
+    def call(loss_fn, batch):
+        logits, y, pnu, age, view = batch
+        return loss_fn(logits, y, pnu, age_days=age, in_train_view=view)
+
+    # 1. Defaults must preserve V1.5 behavior.
+    batch = make_batch()
+    a = call(HybridTWnnDFLoss(0.05, lambda_pu=0.3), batch)
+    b = call(HybridTWnnDFLoss(0.05, lambda_pu=0.3, bce_pos_weight=1.0, u_conf_filter=False), batch)
+    assert torch.equal(a, b)
+
+    # 2. pos_weight must match BCEWithLogitsLoss on the BCE population.
+    logits, y, pnu, age, view = make_batch()
+    loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.0, bce_pos_weight=3.0)
+    actual = call(loss_fn, (logits, y, pnu, age, view))
+    keep = pnu != PNU_U_local
+    expected = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(3.0))(logits[keep], y[keep].float())
+    assert torch.allclose(actual, expected, atol=1e-6)
+
+    # 3. All U in the grey zone: PU contribution is zero, but BCE still has a valid gradient.
+    batch = make_batch(u_logit=0.0)
+    logits, y, pnu, age, view = batch
+    logits = logits.clone().requires_grad_(True)
+    loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.5, u_conf_filter=True)
+    out = call(loss_fn, (logits, y, pnu, age, view))
+    assert torch.isfinite(out)
+    out.backward()
+    assert torch.isfinite(logits.grad).all()
+    assert torch.all(logits.grad[pnu == PNU_U_local] == 0)
+    assert float(loss_fn.last_risks["u_kept_frac"]) == 0.0
+    assert float(loss_fn.last_risks["pu_loss"]) == 0.0
+
+    # 4. Only high-confidence U rows should be retained.
+    batch = make_batch(u_logit=0.0)
+    logits, y, pnu, age, view = batch
+    logits = logits.clone()
+    u_idx = (pnu == PNU_U_local).nonzero().squeeze(1)
+    logits[u_idx[:2]] = 3.0
+    logits[u_idx[2:4]] = -3.0
+    loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.5, u_conf_filter=True)
+    _ = call(loss_fn, (logits, y, pnu, age, view))
+    assert abs(float(loss_fn.last_risks["u_kept_frac"]) - 4 / 6) < 1e-6
+
+    # 5. Benchmark config must expand to 15 unique runs (6 baselines + 9 V2 variants).
+    with open("configs/benchmark_v2_probe.yaml", encoding="utf-8") as f:
+        bench = yaml.safe_load(f)["benchmark"]
+    plan = build_plan(bench)
+    assert len(plan) == 15
+    assert len({s.run_id for s in plan}) == 15
+
+    baseline = [s for s in plan if s.variant is None]
+    variants = [s for s in plan if s.variant is not None]
+
+    assert len(baseline) == 6 and len(variants) == 9
+    assert {s.loss for s in baseline} == {"naive_bce", "maturity_mask"}
+    assert {s.variant for s in variants} == {"v2_light", "v2_imbalance", "v2_conf"}
+    assert {s.seed for s in plan} == {42, 43, 44}
+    assert {s.delay for s in plan} == {"delay_high"}
+    assert {s.backbone for s in plan} == {"sage"}
+    assert {s.use_temporal for s in plan} == {False}
