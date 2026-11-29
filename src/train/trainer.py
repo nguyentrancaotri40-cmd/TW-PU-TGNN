@@ -31,7 +31,7 @@ import torch.nn as nn
 
 from src.losses.calibration import (
     MatureTemperatureTracker, SlidingWindowPrior, sliding_window_prior, unlabeled_prior, unlabeled_prior_raw,
-    young_counts,
+    young_counts, adjusted_population_prior,
 )
 from src.losses.maturity_mask import MaturityMaskLoss
 from src.losses.tw_nndf import HybridTWnnDFLoss, TimeWindowNNDFLoss
@@ -242,9 +242,26 @@ def build_training_loss(
             window,
             full.in_train_view,
         )
-        prior_auto = float(est)
+        # est = P/(P+N) in mature region only (~0.034).  For the nnPU term we
+        # need pi_U (fraud rate *inside* U), which is much lower (~0.014).
+        # Use adjusted_population_prior to get a population-level estimate that
+        # accounts for hidden fraud in U, then convert to pi_U.
+        est_pop = adjusted_population_prior(
+            full.y_obs, full.pnu, age_all, window, full.in_train_view,
+        )
+        n_p_young, n_u_young = young_counts(
+            full.pnu, age_all, window, full.in_train_view,
+        )
+        if n_u_young > 0:
+            prior_auto = unlabeled_prior(est_pop, n_p_young, n_u_young)
+        else:
+            prior_auto = float(est_pop)
 
-        info.update(prior_estimated=prior_auto)
+        info.update(
+            prior_mature_raw=float(est),
+            prior_population_adjusted=float(est_pop),
+            prior_estimated=prior_auto,
+        )
 
         if prior_mode in ("sliding_window", "sliding_unlabeled"):
             sw = sliding_window_prior(
@@ -262,7 +279,22 @@ def build_training_loss(
             )
 
             if prior_mode == "sliding_window":
-                prior_auto = float(sw.prior)
+                # sw.prior = P/(P+N) in mature ≈ 0.034 — OVERESTIMATES the
+                # population fraud rate.  Use the adjusted estimator instead.
+                pi_pop = adjusted_population_prior(
+                    full.y_obs, full.pnu, age_all, window, full.in_train_view,
+                )
+                n_p, n_u = young_counts(
+                    full.pnu, age_all, window, full.in_train_view,
+                )
+                if n_u > 0:
+                    prior_auto = unlabeled_prior(pi_pop, n_p, n_u)
+                else:
+                    prior_auto = float(pi_pop)
+                info.update(
+                    prior_mature_raw=float(sw.prior),
+                    prior_population_adjusted=float(pi_pop),
+                )
             else:
                 if tuple(
                     params.get("unlabeled_statuses", ("U",))
@@ -278,11 +310,20 @@ def build_training_loss(
                     window,
                     full.in_train_view,
                 )
-                # raw <= 0 means the pooled prior is under-estimated and the clipped prior (PRIOR_EPS)
-                # makes nnPU read every U row as a negative: it must be visible in the logs.
-                raw_u = unlabeled_prior_raw(sw.prior, n_p, n_u)
-                prior_auto = unlabeled_prior(sw.prior, n_p, n_u)
-                info.update(n_P_young=n_p, n_U_young=n_u, prior_unlabeled_raw=float(raw_u))
+                # FIX: Use adjusted_population_prior instead of sw.prior.
+                # sw.prior = P/(P+N) in mature ≈ 0.034, which overestimates
+                # the population rate and makes unlabeled_prior too high.
+                pi_pop = adjusted_population_prior(
+                    full.y_obs, full.pnu, age_all, window, full.in_train_view,
+                )
+                raw_u = unlabeled_prior_raw(pi_pop, n_p, n_u)
+                prior_auto = unlabeled_prior(pi_pop, n_p, n_u)
+                info.update(
+                    n_P_young=n_p, n_U_young=n_u,
+                    prior_unlabeled_raw=float(raw_u),
+                    prior_mature_raw=float(sw.prior),
+                    prior_population_adjusted=float(pi_pop),
+                )
 
         prior = (
             cfg.prior

@@ -96,6 +96,41 @@ def sliding_window_prior(
     return PriorEstimate(_clip(pooled, eps), tuple(rates), tuple(counts))
 
 
+def adjusted_population_prior(
+    y_obs: Tensor,
+    pnu_status: Tensor,
+    age_days: Tensor,
+    window_days: float,
+    in_train_view: Tensor | None = None,
+    eps: float = PRIOR_EPS,
+) -> float:
+    """Population fraud rate that accounts for hidden fraud in the young (U) region.
+
+    ``P/(P+N)`` in the mature region overestimates the *population* prior because
+    the young region has proportionally fewer observed P (many are still hidden
+    in U).  This helper counts **all confirmed P across both regions** and divides
+    by the total train-view size, giving a *lower-bound* population estimate that
+    is much closer to the true fraud rate inside U.
+
+    Use the returned value as ``pi_population`` in :func:`unlabeled_prior` /
+    :func:`unlabeled_prior_raw`.
+    """
+    y = y_obs.reshape(-1).float()
+    pnu = pnu_status.reshape(-1)
+    age = age_days.reshape(-1).float()
+    view = _view_mask(y, in_train_view)
+
+    n_total = int(view.sum())
+    if n_total == 0:
+        raise ValueError("No train-view rows: cannot estimate population prior.")
+
+    # All confirmed positives (mature P + young P) over the full train view.
+    total_P = int((view & (pnu == PNU_P)).sum())
+    raw = total_P / n_total
+
+    return _clip(raw, eps)
+
+
 def young_counts(
     pnu_status: Tensor, age_days: Tensor, window_days: float, in_train_view: Tensor | None = None
 ) -> tuple[int, int]:
@@ -333,6 +368,7 @@ def calibrated_prior(logits_unlabeled: Tensor, scaler: TemperatureScaler, eps: f
 
 __all__ = [
     "PriorEstimate", "sliding_window_prior", "young_counts", "unlabeled_prior", "unlabeled_prior_raw",
+    "adjusted_population_prior",
     "TemperatureScaler", "TemperatureScaling", "MatureTemperatureTracker", "SlidingWindowPrior",
     "calibrated_prior", "PRIOR_EPS", "T_MIN_DEFAULT", "T_MAX_DEFAULT",
 ]
