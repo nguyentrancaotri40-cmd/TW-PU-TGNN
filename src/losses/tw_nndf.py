@@ -33,6 +33,7 @@ from torch import Tensor
 
 from src.graph.builder import PNU_CODES
 from src.losses import PNU_N, PNU_P, PNU_U, prepare_inputs, zero_loss
+from src.losses.calibration import calibrated_prior, combine_sliding_and_calibrated_prior
 from src.losses.maturity_mask import trusted_negative_mask
 
 NNDFMode = Literal["clamp", "nnpu"]
@@ -290,6 +291,9 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         u_conf_filter: bool = False,
         u_conf_hi: float = 0.80,
         u_conf_lo: float = 0.10,
+        use_calibrated_prior: bool = False,
+        prior_blend: float = 0.5,
+        max_prior_samples: int = 200_000,
     ) -> None:
         if tuple(unlabeled_statuses) != ("U",):
             raise ValueError(
@@ -343,14 +347,31 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         self.u_conf_filter = bool(u_conf_filter)
         self.u_conf_hi = float(u_conf_hi)
         self.u_conf_lo = float(u_conf_lo)
+        self.use_calibrated_prior = bool(use_calibrated_prior)
+        self.prior_blend = float(prior_blend)
+        self.max_prior_samples = int(max_prior_samples)
+        self._base_prior = float(prior)
+        self._u_logits: list[Tensor] = []
+        self._u_n = 0
 
     @property
     def needs_amount(self) -> bool:
         return self.amount_weighted or self.amount_threshold is not None
 
     def end_epoch(self) -> float | None:
-        """Refit temperature using mature TRAIN rows collected during this epoch."""
-        return None if self.calibrator is None else self.calibrator.refit()
+        """Refit temperature using mature TRAIN rows and optionally blend with calibrated_prior on U."""
+        if self.calibrator is None:
+            return None
+        t_new = self.calibrator.refit()
+        if self._u_logits:
+            u_z = torch.cat(self._u_logits)
+            self._u_logits, self._u_n = [], 0
+            if self.use_calibrated_prior and self.calibrator.last_raw_temperature is not None and u_z.numel() > 0:
+                pi_cal = calibrated_prior(u_z, self.calibrator.scaler)
+                self.prior = combine_sliding_and_calibrated_prior(
+                    self._base_prior, pi_cal, blend=self.prior_blend
+                )
+        return t_new
 
     def _bce(self, logits: Tensor, target: Tensor) -> Tensor:
         # Preserve the original V1.5 numerical path when pos_weight == 1.
@@ -480,6 +501,19 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         u_raw = view & (pnu == PNU_U)
         u_remaining = view & (pnu_pu == PNU_U)
         u_kept = u_remaining
+
+        if (
+            self.use_calibrated_prior
+            and self.calibrator is not None
+            and self.training
+            and torch.is_grad_enabled()
+            and bool(u_remaining.any())
+        ):
+            room = self.max_prior_samples - self._u_n
+            if room > 0:
+                uz = preds[u_remaining].detach().float()[:room].cpu()
+                self._u_logits.append(uz)
+                self._u_n += int(uz.numel())
 
         if self.u_conf_filter:
             # Detach the selection decision: no gradient through the mask.

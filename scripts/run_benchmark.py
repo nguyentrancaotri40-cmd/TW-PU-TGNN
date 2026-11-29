@@ -427,7 +427,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None, run_fn: Callable[..., dict[str, Any]] | None = None) -> int:
     args = parse_args(argv)
     base_cfg = load_config(args.config)
-    bench = copy.deepcopy(yaml.safe_load(Path(args.benchmark).read_text(encoding="utf-8"))["benchmark"])
+    if "benchmark" in base_cfg and "sampler" not in base_cfg and "model" not in base_cfg:
+        print(
+            f"[benchmark] WARNING: {args.config} is a benchmark config (missing sampler/model); "
+            "loading configs/base.yaml as --config and using it as --benchmark."
+        )
+        bench_path = Path(args.config)
+        base_cfg = load_config(REPO_ROOT / "configs" / "base.yaml")
+    else:
+        bench_path = Path(args.benchmark)
+    bench = copy.deepcopy(yaml.safe_load(bench_path.read_text(encoding="utf-8"))["benchmark"])
     if args.seeds:
         bench["seeds"] = args.seeds
     if args.delays:

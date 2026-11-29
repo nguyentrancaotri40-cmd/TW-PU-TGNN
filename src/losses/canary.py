@@ -79,7 +79,7 @@ def assert_loss_invariant_to_status(
 def model_leakage_hook(
     model: torch.nn.Module,
     batch,
-    label_fields: Iterable[str] = ("y_obs", "y_true", "pnu"),
+    label_fields: Iterable[str] = ("y_obs", "y_true", "pnu", "detection_time", "in_train_view"),
     node_type: str = "transaction",
     seed: int = 0,
 ) -> None:

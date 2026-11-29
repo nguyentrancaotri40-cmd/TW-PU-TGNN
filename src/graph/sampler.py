@@ -340,7 +340,11 @@ def verify_batch_causality(
                 f"'{nt}' contains invalid subgraph ids."
             )
 
-        later = times > seed_time[sub]
+        node_cutoff = torch.minimum(seed_time, actual_seed_time)
+        if strict_time:
+            later = (times > node_cutoff[sub]) | (times >= actual_seed_time[sub])
+        else:
+            later = times > node_cutoff[sub]
 
         # The first bs nodes of input_type are the seeds themselves.
         if nt == input_type:
@@ -363,7 +367,8 @@ def verify_batch_causality(
         if es.edge_index.numel() == 0:
             continue
 
-        dst_type = et[2]
+        src_type, _, dst_type = et
+        src_index = es.edge_index[0]
         dst_index = es.edge_index[1]
 
         dst_batch = batch[dst_type].batch
@@ -374,7 +379,21 @@ def verify_batch_causality(
                 f"Edge type {et}: timestamp and edge count disagree."
             )
 
-        if (es.timestamp > actual_seed_time[sub]).any():
+        if strict_time:
+            seed_incident = torch.zeros_like(es.timestamp, dtype=torch.bool)
+            if src_type == input_type:
+                seed_incident = seed_incident | (src_index < bs)
+            if dst_type == input_type:
+                seed_incident = seed_incident | (dst_index < bs)
+            bad_edge = torch.where(
+                seed_incident,
+                es.timestamp > actual_seed_time[sub],
+                es.timestamp >= actual_seed_time[sub],
+            )
+        else:
+            bad_edge = es.timestamp > actual_seed_time[sub]
+
+        if bad_edge.any():
             raise CausalityError(
                 f"Edge type {et}: edge later than the seed."
             )

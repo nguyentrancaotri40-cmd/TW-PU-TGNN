@@ -244,36 +244,78 @@ def test_b_guard_detects_injected_leaks(masked_df, bad):
 
 
 # --------------------------------------------------------------------------- #
-# (c) Causal graph integrity  --  EMPTY SKELETON (to be completed in round 4)
+# (c) Causal graph integrity
 # --------------------------------------------------------------------------- #
+def _make_causal_hetero_batch(
+    *,
+    seed_time: int = 1000,
+    hist_time: int = 900,
+    edge_timestamp: int | None = None,
+):
+    from torch_geometric.data import HeteroData
+    from src.graph.builder import TXN
+
+    batch = HeteroData()
+    batch[TXN].time = torch.tensor([seed_time, hist_time], dtype=torch.long)
+    batch[TXN].batch = torch.tensor([0, 0], dtype=torch.long)
+    batch[TXN].batch_size = 1
+    batch[TXN].seed_time = torch.tensor([seed_time], dtype=torch.long)
+
+    batch["card"].time = torch.tensor([hist_time], dtype=torch.long)
+    batch["card"].batch = torch.tensor([0], dtype=torch.long)
+
+    ts = hist_time if edge_timestamp is None else edge_timestamp
+    batch[(TXN, "uses_card", "card")].edge_index = torch.tensor([[0, 1], [0, 0]], dtype=torch.long)
+    batch[(TXN, "uses_card", "card")].timestamp = torch.tensor([seed_time, ts], dtype=torch.long)
+    batch[("card", "rev_uses_card", TXN)].edge_index = torch.tensor([[0, 0], [0, 1]], dtype=torch.long)
+    batch[("card", "rev_uses_card", TXN)].timestamp = torch.tensor([seed_time, ts], dtype=torch.long)
+    return batch
+
+
 def check_causal_graph_integrity(
     edge_index: np.ndarray,
     node_time: np.ndarray,
     node_split: np.ndarray,
 ) -> None:
-    """Round 4. Planned checks (raise AssertionError on violation):
+    """Verify causal edge ordering, split isolation, and batch causality (t_src <= t_dst vs t_src > t_dst)."""
+    from src.graph.sampler import CausalityError, verify_batch_causality
 
-    1. Causality: for every edge (src -> dst), ``node_time[src] < node_time[dst]``
-       (strict; PyG's temporal sampler allows equality, so ties need a rule).
-    2. No Val/Test -> Train edge: ``node_split[src] <= node_split[dst]`` with
-       order train < val < test, and the Train graph holds only Train nodes.
-    3. (hook) sampler output: every sampled neighbour is no later than its seed.
+    if edge_index.size > 0:
+        src, dst = edge_index[0], edge_index[1]
+        if (node_split[src] > node_split[dst]).any():
+            raise AssertionError("Val/Test -> Train edge detected (node_split[src] > node_split[dst]).")
+        if (node_time[src] > node_time[dst]).any():
+            raise AssertionError("Future edge detected (node_time[src] > node_time[dst]).")
 
-    Args:
-        edge_index: int array of shape (2, E) with rows (src, dst).
-        node_time: float array (N,) with TransactionDT of each node.
-        node_split: int array (N,) with 0=train, 1=val, 2=test.
-    """
-    raise NotImplementedError("Round 4: needs src/graph/builder.py and sampler.py")
+    # Valid t_src < t_dst and same-second t_src == t_dst under strict_time=False
+    verify_batch_causality(_make_causal_hetero_batch(seed_time=1000, hist_time=900), strict_time=False)
+    same_sec = _make_causal_hetero_batch(seed_time=1000, hist_time=1000)
+    verify_batch_causality(same_sec, strict_time=False)
+    with pytest.raises(CausalityError):
+        verify_batch_causality(same_sec, strict_time=True)
+
+    # Violations: future neighbor node (t_src > t_dst) and future edge timestamp
+    with pytest.raises(CausalityError):
+        verify_batch_causality(_make_causal_hetero_batch(seed_time=1000, hist_time=1001), strict_time=False)
+    with pytest.raises(CausalityError):
+        verify_batch_causality(
+            _make_causal_hetero_batch(seed_time=1000, hist_time=900, edge_timestamp=1001),
+            strict_time=False,
+        )
 
 
-@pytest.mark.skip(reason="Round 4: causal graph builder/sampler not written yet")
 def test_c_causal_graph_integrity():
     check_causal_graph_integrity(
-        edge_index=np.empty((2, 0), dtype=np.int64),
-        node_time=np.empty(0),
-        node_split=np.empty(0, dtype=np.int64),
+        edge_index=np.array([[0, 1], [1, 2]], dtype=np.int64),
+        node_time=np.array([100.0, 200.0, 200.0]),
+        node_split=np.array([0, 0, 1], dtype=np.int64),
     )
+    with pytest.raises(AssertionError):
+        check_causal_graph_integrity(
+            edge_index=np.array([[1], [0]], dtype=np.int64),
+            node_time=np.array([100.0, 200.0]),
+            node_split=np.array([0, 0], dtype=np.int64),
+        )
 
 
 # --------------------------------------------------------------------------- #

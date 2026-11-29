@@ -72,6 +72,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "NaiveBCELoss": ("src.losses.naive_bce", "NaiveBCELoss"),
     "naive_bce_loss": ("src.losses.naive_bce", "naive_bce_loss"),
     "MaturityMaskLoss": ("src.losses.maturity_mask", "MaturityMaskLoss"),
+    "MaturityMaskedBCELoss": ("src.losses.maturity_mask", "MaturityMaskedBCELoss"),
     "maturity_mask_loss": ("src.losses.maturity_mask", "maturity_mask_loss"),
     "DelayIPWLoss": ("src.losses.delay_ipw", "DelayIPWLoss"),
     "delay_ipw_loss": ("src.losses.delay_ipw", "delay_ipw_loss"),
@@ -83,6 +84,11 @@ _LAZY: dict[str, tuple[str, str]] = {
     "SlidingWindowPrior": ("src.losses.calibration", "SlidingWindowPrior"),
     "MatureTemperatureTracker": ("src.losses.calibration", "MatureTemperatureTracker"),
     "trusted_negative_mask": ("src.losses.maturity_mask", "trusted_negative_mask"),
+    "logits_grad": ("src.losses.canary", "logits_grad"),
+    "assert_zero_grad_on_status": ("src.losses.canary", "assert_zero_grad_on_status"),
+    "assert_nonzero_grad_on_status": ("src.losses.canary", "assert_nonzero_grad_on_status"),
+    "assert_loss_invariant_to_status": ("src.losses.canary", "assert_loss_invariant_to_status"),
+    "model_leakage_hook": ("src.losses.canary", "model_leakage_hook"),
 }
 LOSS_CLASSES: dict[str, str] = {
     "naive_bce": "NaiveBCELoss",
@@ -103,6 +109,10 @@ def build_loss(name: str, **kwargs: Any) -> nn.Module:
     """Instantiate a loss by name, e.g. ``build_loss('delay_ipw', lam=0.23)``."""
     if name not in LOSS_CLASSES:
         raise KeyError(f"Unknown loss '{name}'. Available: {sorted(LOSS_CLASSES)}")
+    if name == "tw_nndf" and kwargs.get("variant") == "hybrid":
+        kw = dict(kwargs)
+        kw.pop("variant", None)
+        return __getattr__("HybridTWnnDFLoss")(**kw)
     return __getattr__(LOSS_CLASSES[name])(**kwargs)
 
 

@@ -361,14 +361,29 @@ class MatureTemperatureTracker:
 
 @torch.no_grad()
 def calibrated_prior(logits_unlabeled: Tensor, scaler: TemperatureScaler, eps: float = PRIOR_EPS) -> float:
-    """Mean calibrated probability over unlabeled rows (model-based prior estimate; not wired into the trainer)."""
+    """Mean calibrated probability over unlabeled rows (model-based prior estimate)."""
     p = torch.sigmoid(scaler(logits_unlabeled.reshape(-1).float()))
     return _clip(float(p.mean()), eps)
+
+
+def combine_sliding_and_calibrated_prior(
+    pi_sliding_u: float,
+    pi_calibrated_u: float | None = None,
+    *,
+    blend: float = 0.5,
+    eps: float = PRIOR_EPS,
+) -> float:
+    """Combine mature sliding-window unlabeled prior with model calibrated prior on U."""
+    if not 0.0 <= blend <= 1.0:
+        raise ValueError("blend must be in [0, 1].")
+    if pi_calibrated_u is None:
+        return _clip(float(pi_sliding_u), eps)
+    return _clip((1.0 - blend) * float(pi_sliding_u) + blend * float(pi_calibrated_u), eps)
 
 
 __all__ = [
     "PriorEstimate", "sliding_window_prior", "young_counts", "unlabeled_prior", "unlabeled_prior_raw",
     "adjusted_population_prior",
     "TemperatureScaler", "TemperatureScaling", "MatureTemperatureTracker", "SlidingWindowPrior",
-    "calibrated_prior", "PRIOR_EPS", "T_MIN_DEFAULT", "T_MAX_DEFAULT",
+    "calibrated_prior", "combine_sliding_and_calibrated_prior", "PRIOR_EPS", "T_MIN_DEFAULT", "T_MAX_DEFAULT",
 ]

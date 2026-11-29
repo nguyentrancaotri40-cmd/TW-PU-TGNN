@@ -16,7 +16,7 @@ from torch_geometric.data import HeteroData  # noqa: E402
 
 from src.graph.builder import PNU_CODES, TXN  # noqa: E402
 from src.losses import (  # noqa: E402
-    DelayIPWLoss, MaturityMaskLoss, NaiveBCELoss, TimeWindowNNDFLoss, compute_age_days,
+    DelayIPWLoss, HybridTWnnDFLoss, MaturityMaskLoss, NaiveBCELoss, TimeWindowNNDFLoss, compute_age_days,
 )
 from src.losses.canary import (  # noqa: E402
     assert_loss_invariant_to_status, assert_nonzero_grad_on_status, assert_zero_grad_on_status,
@@ -199,6 +199,7 @@ def make_toy_batch(bs: int = 12, hist: int = 3, in_dim: int = 16, seed: int = 0)
     t.pnu = pnu
     t.y_obs = (pnu == P).long()
     t.y_true = t.y_obs.clone()
+    t.detection_time = time.to(torch.float64) + 5 * 86_400
     t.in_train_view = torch.ones(n_txn, dtype=torch.bool)
 
     hist_idx = torch.arange(bs, n_txn)
@@ -266,3 +267,43 @@ def test_forward_then_four_losses_smoke(conv):
         value = float(loss.detach())
         assert 0.1 < value < 3.0, f"{name}: implausible initial loss {value}"  # ~ ln 2 at init
         loss.backward()
+
+
+# ---- hybrid tw_nndf (V2) ----------------------------------------------------- #
+def test_hybrid_tw_nndf_clamp_mode_zero_u_grad_and_u_invariant_output():
+    preds, y, pnu, age = _clamped_rows()
+    amt = torch.full_like(preds, 10.0)
+    fn = HybridTWnnDFLoss(prior=0.035, mode="clamp", lambda_pu=0.3)
+    _, grad = logits_grad(fn, preds, y, pnu, age_days=age, amount=amt)
+    assert float(fn.last_risks["neg_risk_raw"]) < 0, "test setup is vacuous: clamp is not active"
+    assert float(fn.last_risks["clamped"]) == 1.0
+    assert_zero_grad_on_status(grad, pnu, U, "hybrid_tw_nndf[clamp]")
+    assert_nonzero_grad_on_status(grad, pnu, P, "hybrid_tw_nndf[clamp]")
+    assert_nonzero_grad_on_status(grad, pnu, N, "hybrid_tw_nndf[clamp]")
+    assert_loss_invariant_to_status(fn, preds, y, pnu, U, scale=1.0, age_days=age, amount=amt)
+
+
+def test_hybrid_tw_nndf_nnpu_ascent_and_trusted_u_gradients():
+    preds, y, pnu, age = _clamped_rows()
+    amt = torch.full_like(preds, 10.0)
+    fn_ascent = HybridTWnnDFLoss(prior=0.035, mode="nnpu", lambda_pu=0.3)
+    _, grad_ascent = logits_grad(fn_ascent, preds, y, pnu, age_days=age, amount=amt)
+    assert float(fn_ascent.last_risks["ascent"]) == 1.0
+    assert_nonzero_grad_on_status(grad_ascent, pnu, U, "hybrid_tw_nndf[nnpu_ascent]")
+
+    # Trusted U (large amount + sufficient age) enters BCE even when PU is clamped.
+    u_idx = (pnu == U).nonzero(as_tuple=False).view(-1)
+    amt_trusted = amt.clone()
+    age_trusted = age.clone()
+    amt_trusted[u_idx[:2]] = 500.0
+    age_trusted[u_idx[:2]] = 20.0
+    fn_trusted = HybridTWnnDFLoss(
+        prior=0.035,
+        mode="clamp",
+        lambda_pu=0.3,
+        amount_threshold=100.0,
+        amount_min_age_days=10.0,
+    )
+    _, grad_trusted = logits_grad(fn_trusted, preds, y, pnu, age_days=age_trusted, amount=amt_trusted)
+    assert bool((grad_trusted[u_idx[:2]] != 0).all())
+    assert bool((grad_trusted[u_idx[2:]] == 0).all())

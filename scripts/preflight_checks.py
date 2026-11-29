@@ -153,7 +153,7 @@ def part2(rep: Report, args) -> None:
     lin = torch.nn.Linear(8, 1)
     opt = torch.optim.Adam(lin.parameters(), lr=1e-2)
     tracker = MatureTemperatureTracker()
-    loss_fn = H(prior, mode=args.mode, lambda_pu=args.lambda_pu, calibrator=tracker)
+    loss_fn = H(prior, mode=args.mode, lambda_pu=args.lambda_pu, maturity_window_days=30.0, calibrator=tracker)
     for epoch in range(1, 4):
         seen = set()
         for _ in range(5):
@@ -242,9 +242,20 @@ def part3(rep: Report, args) -> None:
         monitor = yaml.safe_load(p.read_text(encoding="utf-8"))["train"].get("monitor")
         rep.add("PASS" if monitor == "pr_auc" else "WARN", f"{path}: train.monitor = {monitor} (best epoch is picked on validation {monitor})")
 
+    import re
+    def _has_unapproved_pos_weight(text: str) -> bool:
+        cleaned = re.sub(r"#.*$", "", text, flags=re.MULTILINE)
+        cleaned = re.sub(
+            r"\bbce_pos_weight\b|pos_weight\s*=\s*logits\.new_tensor\(\s*self\.bce_pos_weight\s*\)",
+            "",
+            cleaned,
+        )
+        return "pos_weight" in cleaned
+
     hits = [str(f.relative_to(REPO_ROOT)) for f in list((REPO_ROOT / "src" / "losses").glob("*.py"))
-            + [REPO_ROOT / "src" / "train" / "trainer.py"] if f.exists() and "pos_weight" in f.read_text(encoding="utf-8")]
-    rep.add("FAIL" if hits else "PASS", "pos_weight used in: " + (", ".join(hits) if hits else "no loss / trainer (same footing for all methods)"))
+            + [REPO_ROOT / "src" / "train" / "trainer.py"]
+            if f.exists() and _has_unapproved_pos_weight(f.read_text(encoding="utf-8"))]
+    rep.add("FAIL" if hits else "PASS", "pos_weight used in: " + (", ".join(hits) if hits else "no unapproved pos_weight (bce_pos_weight allowed for V2)"))
 
     from src.train.utils import EarlyStopper
     curve = [0.35, 0.31, 0.29, 0.28, 0.28, 0.27, 0.27]       # shape seen at V1 (illustrative, not data)

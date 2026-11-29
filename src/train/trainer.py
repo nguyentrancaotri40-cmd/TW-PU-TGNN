@@ -310,19 +310,20 @@ def build_training_loss(
                     window,
                     full.in_train_view,
                 )
-                # FIX: Use adjusted_population_prior instead of sw.prior.
-                # sw.prior = P/(P+N) in mature ≈ 0.034, which overestimates
-                # the population rate and makes unlabeled_prior too high.
-                pi_pop = adjusted_population_prior(
-                    full.y_obs, full.pnu, age_all, window, full.in_train_view,
-                )
-                raw_u = unlabeled_prior_raw(pi_pop, n_p, n_u)
-                prior_auto = unlabeled_prior(pi_pop, n_p, n_u)
+                # Use sliding_window_prior on the maturity-masked subset (age >= W),
+                # then derive pi_U via unlabeled_prior (and refine with calibrated_prior per epoch).
+                pi_mature = float(sw.prior)
+                if n_u > 0:
+                    raw_u = unlabeled_prior_raw(pi_mature, n_p, n_u)
+                    prior_auto = unlabeled_prior(pi_mature, n_p, n_u)
+                else:
+                    raw_u = pi_mature
+                    prior_auto = pi_mature
                 info.update(
                     n_P_young=n_p, n_U_young=n_u,
                     prior_unlabeled_raw=float(raw_u),
                     prior_mature_raw=float(sw.prior),
-                    prior_population_adjusted=float(pi_pop),
+                    prior_estimated=float(prior_auto),
                 )
 
         prior = (
@@ -385,9 +386,15 @@ def build_training_loss(
             else None
         )
 
+        use_cal_prior = (
+            prior_mode == "sliding_unlabeled"
+            and cfg.prior is None
+            and tracker is not None
+        )
         info.update(
             lambda_pu=lambda_pu,
             calibration=tracker is not None,
+            use_calibrated_prior=use_cal_prior,
         )
         info.update(**{
             f"v2_{k}": v for k, v in v2.items()
@@ -403,6 +410,7 @@ def build_training_loss(
             maturity_window_days=window,
             calibrator=tracker,
             sliding_prior=sp,
+            use_calibrated_prior=use_cal_prior,
             **v2,
             **params,
         ), info

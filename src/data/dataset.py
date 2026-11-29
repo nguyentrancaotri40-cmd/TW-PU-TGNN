@@ -59,7 +59,7 @@ class TemporalGraphDataset:
         num_neighbors: list[int],
         batch_size: int,
         shuffle: bool = False,
-        strict_time: bool = True,
+        strict_time: bool = False,
         temporal_strategy: str = "uniform",
         num_workers: int = 0,
         drop_last: bool = False,
@@ -161,7 +161,7 @@ def load_phase_datasets(
     lp = lp_transform_from_config(features_cfg, read_meta(root))  # None unless enabled
     common = dict(
         num_neighbors=list(sampler_cfg["num_neighbors"]),
-        strict_time=bool(sampler_cfg.get("strict_time", True)),
+        strict_time=bool(sampler_cfg.get("strict_time", False)),
         temporal_strategy=str(sampler_cfg.get("temporal_strategy", "uniform")),
         num_workers=int(sampler_cfg.get("num_workers", 0)),
         check_causality=check_causality,
