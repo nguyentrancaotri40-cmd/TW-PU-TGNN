@@ -30,8 +30,8 @@ import torch
 import torch.nn as nn
 
 from src.losses.calibration import (
-    MatureTemperatureTracker, SlidingWindowPrior, sliding_window_prior, unlabeled_prior, unlabeled_prior_raw,
-    young_counts, adjusted_population_prior,
+    MatureTemperatureTracker, SlidingWindowPrior, estimate_val_prior, sliding_window_prior, unlabeled_prior,
+    unlabeled_prior_raw, young_counts, adjusted_population_prior,
 )
 from src.losses.maturity_mask import MaturityMaskLoss
 from src.losses.tw_nndf import HybridTWnnDFLoss, TimeWindowNNDFLoss
@@ -68,8 +68,10 @@ class TrainConfig:
     oracle: bool = False                 # True: NaiveBCE on y_true (needs expose_train_true_labels)
     epochs: int = 30
     lr: float = 1e-3
+    lr_nnpu_head: float | None = None    # optional separate LR for classifier head
     weight_decay: float = 1e-5
-    warmup_epochs: int = 1
+    warmup_epochs: int = 1               # LR linear warmup epochs
+    nnpu_warmup_epochs: int = 0          # BCE-only warmup epochs before switching to nnPU
     patience: int = 5
     min_delta: float = 0.0
     monitor: str = "pr_auc"
@@ -78,7 +80,8 @@ class TrainConfig:
     device: str = "auto"
     fpr: float = 0.01
     review_cost: float = 0.0
-    prior: float | None = None           # tw_nndf: None -> estimated on the mature region (observed labels only)
+    prior: float | None = None           # tw_nndf: None -> estimated from validation set (or mature train fallback)
+    maturity_window_days: float | None = None  # optional override for maturity threshold W (tau)
     loss_params: dict[str, Any] = field(default_factory=dict)
     max_train_batches: int | None = None  # debug / profiling only
     save_dir: str | None = None
@@ -90,20 +93,28 @@ class TrainConfig:
             raise ValueError(f"monitor must be one of {MONITORS}.")
         if self.epochs < 1 or self.warmup_epochs < 0 or self.warmup_epochs >= self.epochs:
             raise ValueError("need epochs >= 1 and 0 <= warmup_epochs < epochs.")
+        if self.nnpu_warmup_epochs < 0:
+            raise ValueError("nnpu_warmup_epochs must be >= 0.")
 
     @classmethod
     def from_cfg(cls, cfg: Mapping[str, Any], **overrides: Any) -> "TrainConfig":
         """Read ``train:``, ``eval:`` and ``loss:`` of base.yaml; keyword overrides win."""
         t, e, lc = dict(cfg.get("train", {})), dict(cfg.get("eval", {})), dict(cfg.get("loss", {}))
         name = overrides.pop("loss", None) or lc.get("name", "naive_bce")
+        lp = dict(lc.get(name, {}) or {})
         clip = t.get("grad_clip", 1.0)
+        lr_head_raw = t.get("lr_nnpu_head", lp.get("lr_nnpu_head"))
+        nnpu_wu = int(t.get("nnpu_warmup_epochs", lp.get("nnpu_warmup_epochs", 0)))
+        mat_w_raw = lp.get("maturity_window_days")
         kw: dict[str, Any] = dict(
             loss=name,
-            loss_params=dict(lc.get(name, {}) or {}),
+            loss_params=lp,
             epochs=int(t.get("epochs", 30)),
             lr=float(t.get("lr", 1e-3)),
+            lr_nnpu_head=None if lr_head_raw is None else float(lr_head_raw),
             weight_decay=float(t.get("weight_decay", 1e-5)),
             warmup_epochs=int(t.get("warmup_epochs", 1)),
+            nnpu_warmup_epochs=nnpu_wu,
             patience=int(t.get("patience", 5)),
             min_delta=float(t.get("min_delta", 0.0)),
             monitor=str(t.get("monitor", "pr_auc")),
@@ -111,8 +122,9 @@ class TrainConfig:
             seed=int(cfg.get("seed", 42)),
             fpr=float(e.get("fpr", 0.01)),
             review_cost=float(e.get("review_cost", 0.0)),
+            maturity_window_days=None if mat_w_raw is None else float(mat_w_raw),
         )
-        kw.update(overrides)
+        kw.update({k: v for k, v in overrides.items() if v is not None or k in ("prior", "save_dir", "max_train_batches", "lr_nnpu_head", "maturity_window_days")})
         return cls(**kw)
 
 
@@ -124,18 +136,24 @@ def build_training_loss(
     cfg: TrainConfig,
     train_ds: Any,
     meta: Mapping[str, Any],
+    val_ds: Any | None = None,
 ) -> tuple[nn.Module, dict[str, Any]]:
     """Return (loss module, info dict).
 
-    Only train_ds is given: no validation/test statistic can reach a loss.
-    Amount thresholds and priors are estimated from TRAIN rows only.
+    Amount thresholds are estimated from TRAIN rows only.
+    When ``val_ds`` is provided and ``cfg.prior`` is None, the nnPU prior is estimated from the
+    validation set (or its maturity-masked subset) to prevent training-set prior underestimation.
     """
     if cfg.oracle:
         return NaiveBCELoss(), {"loss": "naive_bce", "oracle": True}
 
     full = train_ds.data[TXN]
     label_cut = float(train_ds.data.label_cut)
-    window = float(meta["config"]["delay"]["maturity_window_days"])
+    window = (
+        float(cfg.maturity_window_days)
+        if cfg.maturity_window_days is not None
+        else float(meta["config"]["delay"]["maturity_window_days"])
+    )
 
     in_u = (full.pnu == PNU_CODES["U"]) & full.in_train_view
     age_all = compute_age_days(full.time, label_cut)
@@ -211,6 +229,9 @@ def build_training_loss(
         variant = str(params.pop("variant", "pu_only"))
         lambda_pu = float(params.pop("lambda_pu", 1.0))
         calib_cfg = dict(params.pop("calibration", None) or {})
+        params.pop("lr_nnpu_head", None)
+        params.pop("nnpu_warmup_epochs", None)
+        params.pop("maturity_window_days", None)
 
         aw = {
             k: params.pop(k)
@@ -326,20 +347,16 @@ def build_training_loss(
                     prior_estimated=float(prior_auto),
                 )
 
-        prior = (
-            cfg.prior
-            if cfg.prior is not None
-            else prior_auto
-        )
-        source = (
-            "config"
-            if cfg.prior is not None
-            else (
-                "estimated"
-                if prior_mode == "mature_mean"
-                else prior_mode
-            )
-        )
+        if cfg.prior is not None:
+            prior = float(cfg.prior)
+            source = "config"
+        elif val_ds is not None:
+            prior = estimate_val_prior(val_ds, window_days=window)
+            source = "validation"
+            info.update(prior_val=float(prior), prior_estimated=float(prior))
+        else:
+            prior = prior_auto
+            source = "estimated" if prior_mode == "mature_mean" else prior_mode
 
         info.update(
             prior=prior,
@@ -389,6 +406,7 @@ def build_training_loss(
         use_cal_prior = (
             prior_mode == "sliding_unlabeled"
             and cfg.prior is None
+            and val_ds is None
             and tracker is not None
         )
         info.update(
@@ -505,12 +523,20 @@ class Trainer:
         self.train_ds, self.val_ds = train_ds, val_ds
         self.label_cut = float(train_ds.data.label_cut)
         self.log = log
-        self.opt = torch.optim.Adam(self.model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+        if cfg.lr_nnpu_head is not None and hasattr(self.model, "backbone") and hasattr(self.model, "head"):
+            param_groups = [
+                {"params": list(self.model.backbone.parameters()), "lr": cfg.lr, "initial_lr": cfg.lr},
+                {"params": list(self.model.head.parameters()), "lr": cfg.lr_nnpu_head, "initial_lr": cfg.lr_nnpu_head},
+            ]
+        else:
+            param_groups = [{"params": list(self.model.parameters()), "lr": cfg.lr, "initial_lr": cfg.lr}]
+        self.opt = torch.optim.Adam(param_groups, weight_decay=cfg.weight_decay)
         n = len(train_ds)
         self.steps_per_epoch = n if cfg.max_train_batches is None else min(n, cfg.max_train_batches)
         self.warmup_steps = cfg.warmup_epochs * self.steps_per_epoch
         self.global_step = 0
         self._is_nndf = isinstance(loss_fn, TimeWindowNNDFLoss)
+        self._warmup_bce_loss = NaiveBCELoss().to(self.device)
 
     # ---- diagnostics helper -------------------------------------------------- #
     def _has_valid_pu_batch(
@@ -544,7 +570,7 @@ class Trainer:
         return has_p and has_u
 
     # ---- one epoch ---------------------------------------------------------- #
-    def train_epoch(self) -> dict[str, float]:
+    def train_epoch(self, epoch: int = 1) -> dict[str, float]:
         cfg, dev = self.cfg, self.device
         self.model.train()
         sw = Stopwatch(dev)
@@ -554,21 +580,24 @@ class Trainer:
         n_used = n_empty = 0
         nndf_batches = n_pu_valid_batches = 0
         negative_risk_batches = nnpu_ascent_batches = zero_pu_batches = 0
+        in_nnpu_warmup = self._is_nndf and epoch <= cfg.nnpu_warmup_epochs
+        active_loss = self._warmup_bce_loss if in_nnpu_warmup else self.loss_fn
 
         for step, batch in enumerate(self.train_ds):
             if cfg.max_train_batches is not None and step >= cfg.max_train_batches:
                 break
             batch = batch.to(dev)
-            lr = cfg.lr * warmup_factor(self.global_step, self.warmup_steps)
+            wf = warmup_factor(self.global_step, self.warmup_steps)
             for g in self.opt.param_groups:
-                g["lr"] = lr
+                g["lr"] = g.get("initial_lr", cfg.lr) * wf
             self.global_step += 1
 
-            loss, _ = compute_batch_loss(self.model, self.loss_fn, batch, self.label_cut, cfg.oracle)
+            loss, _ = compute_batch_loss(self.model, active_loss, batch, self.label_cut, cfg.oracle)
             self.opt.zero_grad(set_to_none=True)
 
-            risks = self.loss_fn.last_risks if self._is_nndf else None
-            if self._is_nndf:
+            use_pu_diag = self._is_nndf and not in_nnpu_warmup
+            risks = self.loss_fn.last_risks if use_pu_diag else None
+            if use_pu_diag:
                 nndf_batches += 1
                 if self._has_valid_pu_batch(batch, risks):
                     n_pu_valid_batches += 1
@@ -581,7 +610,7 @@ class Trainer:
                 else:
                     zero_pu_batches += 1
 
-            if self._is_nndf and risks is None:  # pu_only: no P or no U in this batch
+            if use_pu_diag and risks is None:  # pu_only: no P or no U in this batch
                 n_empty += 1
                 continue
 
@@ -592,7 +621,7 @@ class Trainer:
             loss_sum += loss.detach()
             n_used += 1
 
-            if self._is_nndf and risks is not None:
+            if use_pu_diag and risks is not None:
                 for k in NNDF_KEYS:
                     value = risks.get(k)
                     if value is not None:
@@ -606,9 +635,10 @@ class Trainer:
         out = {
             "train_loss": mean_loss, "n_steps": float(n_used), "n_empty_batches": float(n_empty),
             "lr_end": float(self.opt.param_groups[0]["lr"]), "train_sec": elapsed,
+            "nnpu_warmup": float(in_nnpu_warmup),
         }
 
-        if self._is_nndf:
+        if self._is_nndf and not in_nnpu_warmup:
             valid_denom = max(n_pu_valid_batches, 1)
             total_denom = max(nndf_batches, 1)
             negative_risk_rate = negative_risk_batches / valid_denom
@@ -670,7 +700,9 @@ class Trainer:
     # ---- full training run ---------------------------------------------------- #
     def fit(self) -> dict[str, Any]:
         cfg = self.cfg
-        stopper = EarlyStopper(cfg.patience, cfg.min_delta, start_epoch=cfg.warmup_epochs + 1)
+        stopper = EarlyStopper(
+            cfg.patience, cfg.min_delta, start_epoch=max(cfg.warmup_epochs, cfg.nnpu_warmup_epochs) + 1
+        )
         best_state: dict[str, torch.Tensor] | None = None
         history: list[dict[str, float]] = []
         stopped_early = False
@@ -678,9 +710,9 @@ class Trainer:
         t0 = time.perf_counter()
 
         for epoch in range(1, cfg.epochs + 1):
-            tr = self.train_epoch()
+            tr = self.train_epoch(epoch=epoch)
             end = getattr(self.loss_fn, "end_epoch", None)      # HybridTWnnDFLoss only: refit T on TRAIN rows
-            if end is not None:
+            if end is not None and not (self._is_nndf and epoch <= cfg.nnpu_warmup_epochs):
                 t_new = end()
                 if t_new is not None:
                     tr["calib_T"] = float(t_new)                 # shown as T= in the epoch log
@@ -706,7 +738,7 @@ class Trainer:
                 f" zero_pu_rate={tr['nndf_zero_pu_rate']:.2f}"
                 f" bce={tr['nndf_bce']:.4f} T={tr.get('calib_T', float('nan')):.3f}"
                 f" empty={int(tr['n_empty_batches'])}"
-            ) if self._is_nndf else ""
+            ) if (self._is_nndf and "nndf_neg_risk_raw" in tr) else ""
             self.log(f"epoch {epoch:>2} loss={tr['train_loss']:.4f} val_prauc={va['pr_auc']:.4f} "
                      f"val_auc={va['roc_auc']:.4f} val_rec@fpr={va['recall_at_fpr']:.4f} "
                      f"{'*' if improved else ' '} ({tr['train_sec']:.0f}s){extra}")
@@ -742,6 +774,9 @@ def run_one(
     lp: bool | None = None,
     seed: int | None = None,
     prior: float | None = None,          # tw_nndf prior override (prior-sensitivity group only)
+    lr_nnpu_head: float | None = None,
+    nnpu_warmup_epochs: int | None = None,
+    maturity_window_days: float | None = None,
     device: str = "auto",
     save_dir: str | None = None,
     max_train_batches: int | None = None,
@@ -750,9 +785,14 @@ def run_one(
     """Train one configuration end to end; return ``{"row": flat dict for the results CSV, "details": ...}``."""
     pdir = Path(processed_dir)
     meta = read_meta(pdir)
-    tcfg = TrainConfig.from_cfg(cfg, loss=loss, oracle=oracle, device=device, save_dir=save_dir,
-                                 max_train_batches=max_train_batches, prior=prior,
-                                **({} if seed is None else {"seed": seed}))
+    tcfg = TrainConfig.from_cfg(
+        cfg, loss=loss, oracle=oracle, device=device, save_dir=save_dir,
+        max_train_batches=max_train_batches, prior=prior,
+        lr_nnpu_head=lr_nnpu_head,
+        maturity_window_days=maturity_window_days,
+        **({} if nnpu_warmup_epochs is None else {"nnpu_warmup_epochs": nnpu_warmup_epochs}),
+        **({} if seed is None else {"seed": seed}),
+    )
     set_seed(tcfg.seed)
 
     features_cfg = copy.deepcopy(dict(cfg.get("features", {})))
@@ -769,7 +809,7 @@ def run_one(
     backbone = backbone or str(model_cfg.get("backbone", "sage"))
     model = FraudClassifier.from_config(model_cfg, in_dim=train_ds.model_in_dim,  # 457, or 461 with LP features
                                         entity_vocab_sizes=entity_vocab_sizes_from_meta(meta), conv_type=backbone)
-    loss_fn, info = build_training_loss(tcfg, train_ds, meta)
+    loss_fn, info = build_training_loss(tcfg, train_ds, meta, val_ds=val_ds)
 
     lp_on = train_ds.lp_features is not None
     gru_on = bool(model_cfg.get("use_temporal", True))

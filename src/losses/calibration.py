@@ -23,15 +23,18 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any, Callable, Sequence
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
+from src.graph.builder import TXN
 from src.losses import PNU_P, PNU_U
 
 PRIOR_EPS: float = 1e-4
+DEFAULT_PRIOR_GRID: tuple[float, ...] = (0.005, 0.01, 0.015, 0.02, 0.03)
 T_MIN_DEFAULT: float = 0.5           # temperature floor (see module docstring)
 T_MAX_DEFAULT: float = 4.0
 
@@ -381,9 +384,76 @@ def combine_sliding_and_calibrated_prior(
     return _clip((1.0 - blend) * float(pi_sliding_u) + blend * float(pi_calibrated_u), eps)
 
 
+def estimate_val_prior(
+    val_ds: Any,
+    *,
+    window_days: float | None = None,
+    mature_only: bool = False,
+    eps: float = PRIOR_EPS,
+) -> float:
+    """Estimate positive class prior ``pi`` from the validation set (or its maturity-masked subset).
+
+    Uses ``seed_mask`` (validation split nodes) and ``y_true`` when available; falls back to
+    ``y_obs`` on the maturity-masked subset ``(age >= window_days)`` if ``y_true`` is absent or
+    ``mature_only=True``.
+    """
+    store = val_ds.data[TXN]
+    mask = store.seed_mask.reshape(-1).bool() if hasattr(store, "seed_mask") else torch.ones(
+        store.time.numel(), dtype=torch.bool
+    )
+
+    if mature_only or not hasattr(store, "y_true"):
+        if window_days is None:
+            raise ValueError("window_days is required when mature_only=True or y_true is absent.")
+        ref_cut = float(getattr(val_ds.data, "label_cut", getattr(val_ds.data, "t_end", 0.0)))
+        age_days = (ref_cut - store.time.reshape(-1).double()) / 86400.0
+        mature_mask = mask & (age_days >= float(window_days))
+        if bool(mature_mask.any()):
+            mask = mature_mask
+        y = store.y_true if hasattr(store, "y_true") else store.y_obs
+    else:
+        y = store.y_true
+
+    if not bool(mask.any()):
+        raise ValueError("No validation rows selected to estimate the prior.")
+    return _clip(float(y.reshape(-1)[mask].float().mean()), eps)
+
+
+def grid_search_prior(
+    eval_fn: Callable[[float], float],
+    prior_grid: Sequence[float] = DEFAULT_PRIOR_GRID,
+) -> tuple[float, dict[float, float]]:
+    """Run Grid Search over candidate priors and return ``(best_prior, {prior: val_pr_auc})``.
+
+    Parameters
+    ----------
+    eval_fn:
+        Callable taking a candidate prior ``pi`` and returning validation PR-AUC.
+    prior_grid:
+        Candidate priors to evaluate. Defaults to ``(0.005, 0.01, 0.015, 0.02, 0.03)``.
+    """
+    if not prior_grid:
+        raise ValueError("prior_grid must be non-empty.")
+
+    scores: dict[float, float] = {}
+    best_prior: float | None = None
+    best_score = -math.inf
+    for raw_pi in prior_grid:
+        pi = float(raw_pi)
+        if not 0.0 < pi < 1.0:
+            raise ValueError(f"Candidate prior must be in (0, 1); got {pi}.")
+        val_pr_auc = float(eval_fn(pi))
+        scores[pi] = val_pr_auc
+        if val_pr_auc > best_score:
+            best_score = val_pr_auc
+            best_prior = pi
+    assert best_prior is not None
+    return best_prior, scores
+
+
 __all__ = [
     "PriorEstimate", "sliding_window_prior", "young_counts", "unlabeled_prior", "unlabeled_prior_raw",
-    "adjusted_population_prior",
+    "adjusted_population_prior", "estimate_val_prior", "grid_search_prior", "DEFAULT_PRIOR_GRID",
     "TemperatureScaler", "TemperatureScaling", "MatureTemperatureTracker", "SlidingWindowPrior",
     "calibrated_prior", "combine_sliding_and_calibrated_prior", "PRIOR_EPS", "T_MIN_DEFAULT", "T_MAX_DEFAULT",
 ]

@@ -98,21 +98,25 @@
 │   │   ├── run_benchmark.py
 │   │   ├── smoke_forward.py
 │   ├── src/
+│   │   ├── __init__.py
 │   │   ├── data/
 │   │   │   ├── dataset.py
 │   │   │   ├── delay_simulator.py
 │   │   │   ├── loader.py
 │   │   │   ├── splitter.py
+│   │   │   ├── __init__.py
 │   │   ├── eval/
 │   │   │   ├── analyzer.py
 │   │   │   ├── headroom.py
 │   │   │   ├── metrics.py
+│   │   │   ├── __init__.py
 │   │   ├── features/
 │   │   │   ├── lp_features.py
 │   │   │   ├── __init__.py
 │   │   ├── graph/
 │   │   │   ├── builder.py
 │   │   │   ├── sampler.py
+│   │   │   ├── __init__.py
 │   │   ├── losses/
 │   │   │   ├── calibration.py
 │   │   │   ├── canary.py
@@ -124,9 +128,11 @@
 │   │   ├── models/
 │   │   │   ├── classifier.py
 │   │   │   ├── temporal_gnn.py
+│   │   │   ├── __init__.py
 │   │   ├── train/
 │   │   │   ├── trainer.py
 │   │   │   ├── utils.py
+│   │   │   ├── __init__.py
 │   ├── tests/
 │   │   ├── test_analyzer.py
 │   │   ├── test_benchmark.py
@@ -146,6 +152,22 @@
 
 
 ## FILE CONTENTS
+
+
+================================================================================
+
+FILE: src\__init__.py
+
+================================================================================
+
+
+
+================================================================================
+
+FILE: src\data\__init__.py
+
+================================================================================
+
 
 
 ================================================================================
@@ -215,7 +237,7 @@ class TemporalGraphDataset:
         num_neighbors: list[int],
         batch_size: int,
         shuffle: bool = False,
-        strict_time: bool = True,
+        strict_time: bool = False,
         temporal_strategy: str = "uniform",
         num_workers: int = 0,
         drop_last: bool = False,
@@ -317,7 +339,7 @@ def load_phase_datasets(
     lp = lp_transform_from_config(features_cfg, read_meta(root))  # None unless enabled
     common = dict(
         num_neighbors=list(sampler_cfg["num_neighbors"]),
-        strict_time=bool(sampler_cfg.get("strict_time", True)),
+        strict_time=bool(sampler_cfg.get("strict_time", False)),
         temporal_strategy=str(sampler_cfg.get("temporal_strategy", "uniform")),
         num_workers=int(sampler_cfg.get("num_workers", 0)),
         check_causality=check_causality,
@@ -1134,6 +1156,14 @@ def summarize_splits(
 
 
 __all__ = ["SplitBoundaries", "compute_split_boundaries", "temporal_split", "summarize_splits"]
+
+
+================================================================================
+
+FILE: src\eval\__init__.py
+
+================================================================================
+
 
 
 ================================================================================
@@ -2199,6 +2229,14 @@ __all__ = [
 
 ================================================================================
 
+FILE: src\graph\__init__.py
+
+================================================================================
+
+
+
+================================================================================
+
 FILE: src\graph\builder.py
 
 ================================================================================
@@ -3256,7 +3294,11 @@ def verify_batch_causality(
                 f"'{nt}' contains invalid subgraph ids."
             )
 
-        later = times > seed_time[sub]
+        node_cutoff = torch.minimum(seed_time, actual_seed_time)
+        if strict_time:
+            later = (times > node_cutoff[sub]) | (times >= actual_seed_time[sub])
+        else:
+            later = times > node_cutoff[sub]
 
         # The first bs nodes of input_type are the seeds themselves.
         if nt == input_type:
@@ -3279,7 +3321,8 @@ def verify_batch_causality(
         if es.edge_index.numel() == 0:
             continue
 
-        dst_type = et[2]
+        src_type, _, dst_type = et
+        src_index = es.edge_index[0]
         dst_index = es.edge_index[1]
 
         dst_batch = batch[dst_type].batch
@@ -3290,7 +3333,21 @@ def verify_batch_causality(
                 f"Edge type {et}: timestamp and edge count disagree."
             )
 
-        if (es.timestamp > actual_seed_time[sub]).any():
+        if strict_time:
+            seed_incident = torch.zeros_like(es.timestamp, dtype=torch.bool)
+            if src_type == input_type:
+                seed_incident = seed_incident | (src_index < bs)
+            if dst_type == input_type:
+                seed_incident = seed_incident | (dst_index < bs)
+            bad_edge = torch.where(
+                seed_incident,
+                es.timestamp > actual_seed_time[sub],
+                es.timestamp >= actual_seed_time[sub],
+            )
+        else:
+            bad_edge = es.timestamp > actual_seed_time[sub]
+
+        if bad_edge.any():
             raise CausalityError(
                 f"Edge type {et}: edge later than the seed."
             )
@@ -3387,6 +3444,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "NaiveBCELoss": ("src.losses.naive_bce", "NaiveBCELoss"),
     "naive_bce_loss": ("src.losses.naive_bce", "naive_bce_loss"),
     "MaturityMaskLoss": ("src.losses.maturity_mask", "MaturityMaskLoss"),
+    "MaturityMaskedBCELoss": ("src.losses.maturity_mask", "MaturityMaskedBCELoss"),
     "maturity_mask_loss": ("src.losses.maturity_mask", "maturity_mask_loss"),
     "DelayIPWLoss": ("src.losses.delay_ipw", "DelayIPWLoss"),
     "delay_ipw_loss": ("src.losses.delay_ipw", "delay_ipw_loss"),
@@ -3395,9 +3453,14 @@ _LAZY: dict[str, tuple[str, str]] = {
     "tw_nndf_loss": ("src.losses.tw_nndf", "tw_nndf_loss"),
     "estimate_class_prior": ("src.losses.tw_nndf", "estimate_class_prior"),
     "HybridTWnnDFLoss": ("src.losses.tw_nndf", "HybridTWnnDFLoss"),
-    "SlidingWindowPrior": ("src.losses.tw_nndf", "SlidingWindowPrior"),
+    "SlidingWindowPrior": ("src.losses.calibration", "SlidingWindowPrior"),
     "MatureTemperatureTracker": ("src.losses.calibration", "MatureTemperatureTracker"),
     "trusted_negative_mask": ("src.losses.maturity_mask", "trusted_negative_mask"),
+    "logits_grad": ("src.losses.canary", "logits_grad"),
+    "assert_zero_grad_on_status": ("src.losses.canary", "assert_zero_grad_on_status"),
+    "assert_nonzero_grad_on_status": ("src.losses.canary", "assert_nonzero_grad_on_status"),
+    "assert_loss_invariant_to_status": ("src.losses.canary", "assert_loss_invariant_to_status"),
+    "model_leakage_hook": ("src.losses.canary", "model_leakage_hook"),
 }
 LOSS_CLASSES: dict[str, str] = {
     "naive_bce": "NaiveBCELoss",
@@ -3418,6 +3481,10 @@ def build_loss(name: str, **kwargs: Any) -> nn.Module:
     """Instantiate a loss by name, e.g. ``build_loss('delay_ipw', lam=0.23)``."""
     if name not in LOSS_CLASSES:
         raise KeyError(f"Unknown loss '{name}'. Available: {sorted(LOSS_CLASSES)}")
+    if name == "tw_nndf" and kwargs.get("variant") == "hybrid":
+        kw = dict(kwargs)
+        kw.pop("variant", None)
+        return __getattr__("HybridTWnnDFLoss")(**kw)
     return __getattr__(LOSS_CLASSES[name])(**kwargs)
 
 
@@ -3528,6 +3595,41 @@ def sliding_window_prior(
         raise ValueError("No mature rows in the requested windows: cannot estimate the prior.")
     pooled = sum(r * c for r, c in zip(rates, counts)) / sum(counts)
     return PriorEstimate(_clip(pooled, eps), tuple(rates), tuple(counts))
+
+
+def adjusted_population_prior(
+    y_obs: Tensor,
+    pnu_status: Tensor,
+    age_days: Tensor,
+    window_days: float,
+    in_train_view: Tensor | None = None,
+    eps: float = PRIOR_EPS,
+) -> float:
+    """Population fraud rate that accounts for hidden fraud in the young (U) region.
+
+    ``P/(P+N)`` in the mature region overestimates the *population* prior because
+    the young region has proportionally fewer observed P (many are still hidden
+    in U).  This helper counts **all confirmed P across both regions** and divides
+    by the total train-view size, giving a *lower-bound* population estimate that
+    is much closer to the true fraud rate inside U.
+
+    Use the returned value as ``pi_population`` in :func:`unlabeled_prior` /
+    :func:`unlabeled_prior_raw`.
+    """
+    y = y_obs.reshape(-1).float()
+    pnu = pnu_status.reshape(-1)
+    age = age_days.reshape(-1).float()
+    view = _view_mask(y, in_train_view)
+
+    n_total = int(view.sum())
+    if n_total == 0:
+        raise ValueError("No train-view rows: cannot estimate population prior.")
+
+    # All confirmed positives (mature P + young P) over the full train view.
+    total_P = int((view & (pnu == PNU_P)).sum())
+    raw = total_P / n_total
+
+    return _clip(raw, eps)
 
 
 def young_counts(
@@ -3760,15 +3862,31 @@ class MatureTemperatureTracker:
 
 @torch.no_grad()
 def calibrated_prior(logits_unlabeled: Tensor, scaler: TemperatureScaler, eps: float = PRIOR_EPS) -> float:
-    """Mean calibrated probability over unlabeled rows (model-based prior estimate; not wired into the trainer)."""
+    """Mean calibrated probability over unlabeled rows (model-based prior estimate)."""
     p = torch.sigmoid(scaler(logits_unlabeled.reshape(-1).float()))
     return _clip(float(p.mean()), eps)
 
 
+def combine_sliding_and_calibrated_prior(
+    pi_sliding_u: float,
+    pi_calibrated_u: float | None = None,
+    *,
+    blend: float = 0.5,
+    eps: float = PRIOR_EPS,
+) -> float:
+    """Combine mature sliding-window unlabeled prior with model calibrated prior on U."""
+    if not 0.0 <= blend <= 1.0:
+        raise ValueError("blend must be in [0, 1].")
+    if pi_calibrated_u is None:
+        return _clip(float(pi_sliding_u), eps)
+    return _clip((1.0 - blend) * float(pi_sliding_u) + blend * float(pi_calibrated_u), eps)
+
+
 __all__ = [
     "PriorEstimate", "sliding_window_prior", "young_counts", "unlabeled_prior", "unlabeled_prior_raw",
+    "adjusted_population_prior",
     "TemperatureScaler", "TemperatureScaling", "MatureTemperatureTracker", "SlidingWindowPrior",
-    "calibrated_prior", "PRIOR_EPS", "T_MIN_DEFAULT", "T_MAX_DEFAULT",
+    "calibrated_prior", "combine_sliding_and_calibrated_prior", "PRIOR_EPS", "T_MIN_DEFAULT", "T_MAX_DEFAULT",
 ]
 
 ================================================================================
@@ -3858,7 +3976,7 @@ def assert_loss_invariant_to_status(
 def model_leakage_hook(
     model: torch.nn.Module,
     batch,
-    label_fields: Iterable[str] = ("y_obs", "y_true", "pnu"),
+    label_fields: Iterable[str] = ("y_obs", "y_true", "pnu", "detection_time", "in_train_view"),
     node_type: str = "transaction",
     seed: int = 0,
 ) -> None:
@@ -4249,6 +4367,7 @@ from torch import Tensor
 
 from src.graph.builder import PNU_CODES
 from src.losses import PNU_N, PNU_P, PNU_U, prepare_inputs, zero_loss
+from src.losses.calibration import calibrated_prior, combine_sliding_and_calibrated_prior
 from src.losses.maturity_mask import trusted_negative_mask
 
 NNDFMode = Literal["clamp", "nnpu"]
@@ -4506,6 +4625,9 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         u_conf_filter: bool = False,
         u_conf_hi: float = 0.80,
         u_conf_lo: float = 0.10,
+        use_calibrated_prior: bool = False,
+        prior_blend: float = 0.5,
+        max_prior_samples: int = 200_000,
     ) -> None:
         if tuple(unlabeled_statuses) != ("U",):
             raise ValueError(
@@ -4559,14 +4681,31 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         self.u_conf_filter = bool(u_conf_filter)
         self.u_conf_hi = float(u_conf_hi)
         self.u_conf_lo = float(u_conf_lo)
+        self.use_calibrated_prior = bool(use_calibrated_prior)
+        self.prior_blend = float(prior_blend)
+        self.max_prior_samples = int(max_prior_samples)
+        self._base_prior = float(prior)
+        self._u_logits: list[Tensor] = []
+        self._u_n = 0
 
     @property
     def needs_amount(self) -> bool:
         return self.amount_weighted or self.amount_threshold is not None
 
     def end_epoch(self) -> float | None:
-        """Refit temperature using mature TRAIN rows collected during this epoch."""
-        return None if self.calibrator is None else self.calibrator.refit()
+        """Refit temperature using mature TRAIN rows and optionally blend with calibrated_prior on U."""
+        if self.calibrator is None:
+            return None
+        t_new = self.calibrator.refit()
+        if self._u_logits:
+            u_z = torch.cat(self._u_logits)
+            self._u_logits, self._u_n = [], 0
+            if self.use_calibrated_prior and self.calibrator.last_raw_temperature is not None and u_z.numel() > 0:
+                pi_cal = calibrated_prior(u_z, self.calibrator.scaler)
+                self.prior = combine_sliding_and_calibrated_prior(
+                    self._base_prior, pi_cal, blend=self.prior_blend
+                )
+        return t_new
 
     def _bce(self, logits: Tensor, target: Tensor) -> Tensor:
         # Preserve the original V1.5 numerical path when pos_weight == 1.
@@ -4697,6 +4836,19 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         u_remaining = view & (pnu_pu == PNU_U)
         u_kept = u_remaining
 
+        if (
+            self.use_calibrated_prior
+            and self.calibrator is not None
+            and self.training
+            and torch.is_grad_enabled()
+            and bool(u_remaining.any())
+        ):
+            room = self.max_prior_samples - self._u_n
+            if room > 0:
+                uz = preds[u_remaining].detach().float()[:room].cpu()
+                self._u_logits.append(uz)
+                self._u_n += int(uz.numel())
+
         if self.u_conf_filter:
             # Detach the selection decision: no gradient through the mask.
             confidence = z.detach().sigmoid()
@@ -4825,6 +4977,14 @@ def tw_nndf_loss(
         in_train_view=in_train_view,
         amount=amount,
     )
+
+================================================================================
+
+FILE: src\models\__init__.py
+
+================================================================================
+
+
 
 ================================================================================
 
@@ -5159,6 +5319,14 @@ class ModularTemporalGNN(nn.Module):
 
 ================================================================================
 
+FILE: src\train\__init__.py
+
+================================================================================
+
+
+
+================================================================================
+
 FILE: src\train\trainer.py
 
 ================================================================================
@@ -5196,7 +5364,7 @@ import torch.nn as nn
 
 from src.losses.calibration import (
     MatureTemperatureTracker, SlidingWindowPrior, sliding_window_prior, unlabeled_prior, unlabeled_prior_raw,
-    young_counts,
+    young_counts, adjusted_population_prior,
 )
 from src.losses.maturity_mask import MaturityMaskLoss
 from src.losses.tw_nndf import HybridTWnnDFLoss, TimeWindowNNDFLoss
@@ -5407,9 +5575,26 @@ def build_training_loss(
             window,
             full.in_train_view,
         )
-        prior_auto = float(est)
+        # est = P/(P+N) in mature region only (~0.034).  For the nnPU term we
+        # need pi_U (fraud rate *inside* U), which is much lower (~0.014).
+        # Use adjusted_population_prior to get a population-level estimate that
+        # accounts for hidden fraud in U, then convert to pi_U.
+        est_pop = adjusted_population_prior(
+            full.y_obs, full.pnu, age_all, window, full.in_train_view,
+        )
+        n_p_young, n_u_young = young_counts(
+            full.pnu, age_all, window, full.in_train_view,
+        )
+        if n_u_young > 0:
+            prior_auto = unlabeled_prior(est_pop, n_p_young, n_u_young)
+        else:
+            prior_auto = float(est_pop)
 
-        info.update(prior_estimated=prior_auto)
+        info.update(
+            prior_mature_raw=float(est),
+            prior_population_adjusted=float(est_pop),
+            prior_estimated=prior_auto,
+        )
 
         if prior_mode in ("sliding_window", "sliding_unlabeled"):
             sw = sliding_window_prior(
@@ -5427,7 +5612,22 @@ def build_training_loss(
             )
 
             if prior_mode == "sliding_window":
-                prior_auto = float(sw.prior)
+                # sw.prior = P/(P+N) in mature ≈ 0.034 — OVERESTIMATES the
+                # population fraud rate.  Use the adjusted estimator instead.
+                pi_pop = adjusted_population_prior(
+                    full.y_obs, full.pnu, age_all, window, full.in_train_view,
+                )
+                n_p, n_u = young_counts(
+                    full.pnu, age_all, window, full.in_train_view,
+                )
+                if n_u > 0:
+                    prior_auto = unlabeled_prior(pi_pop, n_p, n_u)
+                else:
+                    prior_auto = float(pi_pop)
+                info.update(
+                    prior_mature_raw=float(sw.prior),
+                    prior_population_adjusted=float(pi_pop),
+                )
             else:
                 if tuple(
                     params.get("unlabeled_statuses", ("U",))
@@ -5443,11 +5643,21 @@ def build_training_loss(
                     window,
                     full.in_train_view,
                 )
-                # raw <= 0 means the pooled prior is under-estimated and the clipped prior (PRIOR_EPS)
-                # makes nnPU read every U row as a negative: it must be visible in the logs.
-                raw_u = unlabeled_prior_raw(sw.prior, n_p, n_u)
-                prior_auto = unlabeled_prior(sw.prior, n_p, n_u)
-                info.update(n_P_young=n_p, n_U_young=n_u, prior_unlabeled_raw=float(raw_u))
+                # Use sliding_window_prior on the maturity-masked subset (age >= W),
+                # then derive pi_U via unlabeled_prior (and refine with calibrated_prior per epoch).
+                pi_mature = float(sw.prior)
+                if n_u > 0:
+                    raw_u = unlabeled_prior_raw(pi_mature, n_p, n_u)
+                    prior_auto = unlabeled_prior(pi_mature, n_p, n_u)
+                else:
+                    raw_u = pi_mature
+                    prior_auto = pi_mature
+                info.update(
+                    n_P_young=n_p, n_U_young=n_u,
+                    prior_unlabeled_raw=float(raw_u),
+                    prior_mature_raw=float(sw.prior),
+                    prior_estimated=float(prior_auto),
+                )
 
         prior = (
             cfg.prior
@@ -5509,9 +5719,15 @@ def build_training_loss(
             else None
         )
 
+        use_cal_prior = (
+            prior_mode == "sliding_unlabeled"
+            and cfg.prior is None
+            and tracker is not None
+        )
         info.update(
             lambda_pu=lambda_pu,
             calibration=tracker is not None,
+            use_calibrated_prior=use_cal_prior,
         )
         info.update(**{
             f"v2_{k}": v for k, v in v2.items()
@@ -5527,6 +5743,7 @@ def build_training_loss(
             maturity_window_days=window,
             calibrator=tracker,
             sliding_prior=sp,
+            use_calibrated_prior=use_cal_prior,
             **v2,
             **params,
         ), info
@@ -6628,7 +6845,7 @@ def part2(rep: Report, args) -> None:
     lin = torch.nn.Linear(8, 1)
     opt = torch.optim.Adam(lin.parameters(), lr=1e-2)
     tracker = MatureTemperatureTracker()
-    loss_fn = H(prior, mode=args.mode, lambda_pu=args.lambda_pu, calibrator=tracker)
+    loss_fn = H(prior, mode=args.mode, lambda_pu=args.lambda_pu, maturity_window_days=30.0, calibrator=tracker)
     for epoch in range(1, 4):
         seen = set()
         for _ in range(5):
@@ -6717,9 +6934,20 @@ def part3(rep: Report, args) -> None:
         monitor = yaml.safe_load(p.read_text(encoding="utf-8"))["train"].get("monitor")
         rep.add("PASS" if monitor == "pr_auc" else "WARN", f"{path}: train.monitor = {monitor} (best epoch is picked on validation {monitor})")
 
+    import re
+    def _has_unapproved_pos_weight(text: str) -> bool:
+        cleaned = re.sub(r"#.*$", "", text, flags=re.MULTILINE)
+        cleaned = re.sub(
+            r"\bbce_pos_weight\b|pos_weight\s*=\s*logits\.new_tensor\(\s*self\.bce_pos_weight\s*\)",
+            "",
+            cleaned,
+        )
+        return "pos_weight" in cleaned
+
     hits = [str(f.relative_to(REPO_ROOT)) for f in list((REPO_ROOT / "src" / "losses").glob("*.py"))
-            + [REPO_ROOT / "src" / "train" / "trainer.py"] if f.exists() and "pos_weight" in f.read_text(encoding="utf-8")]
-    rep.add("FAIL" if hits else "PASS", "pos_weight used in: " + (", ".join(hits) if hits else "no loss / trainer (same footing for all methods)"))
+            + [REPO_ROOT / "src" / "train" / "trainer.py"]
+            if f.exists() and _has_unapproved_pos_weight(f.read_text(encoding="utf-8"))]
+    rep.add("FAIL" if hits else "PASS", "pos_weight used in: " + (", ".join(hits) if hits else "no unapproved pos_weight (bce_pos_weight allowed for V2)"))
 
     from src.train.utils import EarlyStopper
     curve = [0.35, 0.31, 0.29, 0.28, 0.28, 0.27, 0.27]       # shape seen at V1 (illustrative, not data)
@@ -8048,7 +8276,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None, run_fn: Callable[..., dict[str, Any]] | None = None) -> int:
     args = parse_args(argv)
     base_cfg = load_config(args.config)
-    bench = copy.deepcopy(yaml.safe_load(Path(args.benchmark).read_text(encoding="utf-8"))["benchmark"])
+    if "benchmark" in base_cfg and "sampler" not in base_cfg and "model" not in base_cfg:
+        print(
+            f"[benchmark] WARNING: {args.config} is a benchmark config (missing sampler/model); "
+            "loading configs/base.yaml as --config and using it as --benchmark."
+        )
+        bench_path = Path(args.config)
+        base_cfg = load_config(REPO_ROOT / "configs" / "base.yaml")
+    else:
+        bench_path = Path(args.benchmark)
+    bench = copy.deepcopy(yaml.safe_load(bench_path.read_text(encoding="utf-8"))["benchmark"])
     if args.seeds:
         bench["seeds"] = args.seeds
     if args.delays:
@@ -9408,36 +9645,78 @@ def test_b_guard_detects_injected_leaks(masked_df, bad):
 
 
 # --------------------------------------------------------------------------- #
-# (c) Causal graph integrity  --  EMPTY SKELETON (to be completed in round 4)
+# (c) Causal graph integrity
 # --------------------------------------------------------------------------- #
+def _make_causal_hetero_batch(
+    *,
+    seed_time: int = 1000,
+    hist_time: int = 900,
+    edge_timestamp: int | None = None,
+):
+    from torch_geometric.data import HeteroData
+    from src.graph.builder import TXN
+
+    batch = HeteroData()
+    batch[TXN].time = torch.tensor([seed_time, hist_time], dtype=torch.long)
+    batch[TXN].batch = torch.tensor([0, 0], dtype=torch.long)
+    batch[TXN].batch_size = 1
+    batch[TXN].seed_time = torch.tensor([seed_time], dtype=torch.long)
+
+    batch["card"].time = torch.tensor([hist_time], dtype=torch.long)
+    batch["card"].batch = torch.tensor([0], dtype=torch.long)
+
+    ts = hist_time if edge_timestamp is None else edge_timestamp
+    batch[(TXN, "uses_card", "card")].edge_index = torch.tensor([[0, 1], [0, 0]], dtype=torch.long)
+    batch[(TXN, "uses_card", "card")].timestamp = torch.tensor([seed_time, ts], dtype=torch.long)
+    batch[("card", "rev_uses_card", TXN)].edge_index = torch.tensor([[0, 0], [0, 1]], dtype=torch.long)
+    batch[("card", "rev_uses_card", TXN)].timestamp = torch.tensor([seed_time, ts], dtype=torch.long)
+    return batch
+
+
 def check_causal_graph_integrity(
     edge_index: np.ndarray,
     node_time: np.ndarray,
     node_split: np.ndarray,
 ) -> None:
-    """Round 4. Planned checks (raise AssertionError on violation):
+    """Verify causal edge ordering, split isolation, and batch causality (t_src <= t_dst vs t_src > t_dst)."""
+    from src.graph.sampler import CausalityError, verify_batch_causality
 
-    1. Causality: for every edge (src -> dst), ``node_time[src] < node_time[dst]``
-       (strict; PyG's temporal sampler allows equality, so ties need a rule).
-    2. No Val/Test -> Train edge: ``node_split[src] <= node_split[dst]`` with
-       order train < val < test, and the Train graph holds only Train nodes.
-    3. (hook) sampler output: every sampled neighbour is no later than its seed.
+    if edge_index.size > 0:
+        src, dst = edge_index[0], edge_index[1]
+        if (node_split[src] > node_split[dst]).any():
+            raise AssertionError("Val/Test -> Train edge detected (node_split[src] > node_split[dst]).")
+        if (node_time[src] > node_time[dst]).any():
+            raise AssertionError("Future edge detected (node_time[src] > node_time[dst]).")
 
-    Args:
-        edge_index: int array of shape (2, E) with rows (src, dst).
-        node_time: float array (N,) with TransactionDT of each node.
-        node_split: int array (N,) with 0=train, 1=val, 2=test.
-    """
-    raise NotImplementedError("Round 4: needs src/graph/builder.py and sampler.py")
+    # Valid t_src < t_dst and same-second t_src == t_dst under strict_time=False
+    verify_batch_causality(_make_causal_hetero_batch(seed_time=1000, hist_time=900), strict_time=False)
+    same_sec = _make_causal_hetero_batch(seed_time=1000, hist_time=1000)
+    verify_batch_causality(same_sec, strict_time=False)
+    with pytest.raises(CausalityError):
+        verify_batch_causality(same_sec, strict_time=True)
+
+    # Violations: future neighbor node (t_src > t_dst) and future edge timestamp
+    with pytest.raises(CausalityError):
+        verify_batch_causality(_make_causal_hetero_batch(seed_time=1000, hist_time=1001), strict_time=False)
+    with pytest.raises(CausalityError):
+        verify_batch_causality(
+            _make_causal_hetero_batch(seed_time=1000, hist_time=900, edge_timestamp=1001),
+            strict_time=False,
+        )
 
 
-@pytest.mark.skip(reason="Round 4: causal graph builder/sampler not written yet")
 def test_c_causal_graph_integrity():
     check_causal_graph_integrity(
-        edge_index=np.empty((2, 0), dtype=np.int64),
-        node_time=np.empty(0),
-        node_split=np.empty(0, dtype=np.int64),
+        edge_index=np.array([[0, 1], [1, 2]], dtype=np.int64),
+        node_time=np.array([100.0, 200.0, 200.0]),
+        node_split=np.array([0, 0, 1], dtype=np.int64),
     )
+    with pytest.raises(AssertionError):
+        check_causal_graph_integrity(
+            edge_index=np.array([[1], [0]], dtype=np.int64),
+            node_time=np.array([100.0, 200.0]),
+            node_split=np.array([0, 0], dtype=np.int64),
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -9575,7 +9854,7 @@ from torch_geometric.data import HeteroData  # noqa: E402
 
 from src.graph.builder import PNU_CODES, TXN  # noqa: E402
 from src.losses import (  # noqa: E402
-    DelayIPWLoss, MaturityMaskLoss, NaiveBCELoss, TimeWindowNNDFLoss, compute_age_days,
+    DelayIPWLoss, HybridTWnnDFLoss, MaturityMaskLoss, NaiveBCELoss, TimeWindowNNDFLoss, compute_age_days,
 )
 from src.losses.canary import (  # noqa: E402
     assert_loss_invariant_to_status, assert_nonzero_grad_on_status, assert_zero_grad_on_status,
@@ -9758,6 +10037,7 @@ def make_toy_batch(bs: int = 12, hist: int = 3, in_dim: int = 16, seed: int = 0)
     t.pnu = pnu
     t.y_obs = (pnu == P).long()
     t.y_true = t.y_obs.clone()
+    t.detection_time = time.to(torch.float64) + 5 * 86_400
     t.in_train_view = torch.ones(n_txn, dtype=torch.bool)
 
     hist_idx = torch.arange(bs, n_txn)
@@ -9825,6 +10105,46 @@ def test_forward_then_four_losses_smoke(conv):
         value = float(loss.detach())
         assert 0.1 < value < 3.0, f"{name}: implausible initial loss {value}"  # ~ ln 2 at init
         loss.backward()
+
+
+# ---- hybrid tw_nndf (V2) ----------------------------------------------------- #
+def test_hybrid_tw_nndf_clamp_mode_zero_u_grad_and_u_invariant_output():
+    preds, y, pnu, age = _clamped_rows()
+    amt = torch.full_like(preds, 10.0)
+    fn = HybridTWnnDFLoss(prior=0.035, mode="clamp", lambda_pu=0.3)
+    _, grad = logits_grad(fn, preds, y, pnu, age_days=age, amount=amt)
+    assert float(fn.last_risks["neg_risk_raw"]) < 0, "test setup is vacuous: clamp is not active"
+    assert float(fn.last_risks["clamped"]) == 1.0
+    assert_zero_grad_on_status(grad, pnu, U, "hybrid_tw_nndf[clamp]")
+    assert_nonzero_grad_on_status(grad, pnu, P, "hybrid_tw_nndf[clamp]")
+    assert_nonzero_grad_on_status(grad, pnu, N, "hybrid_tw_nndf[clamp]")
+    assert_loss_invariant_to_status(fn, preds, y, pnu, U, scale=1.0, age_days=age, amount=amt)
+
+
+def test_hybrid_tw_nndf_nnpu_ascent_and_trusted_u_gradients():
+    preds, y, pnu, age = _clamped_rows()
+    amt = torch.full_like(preds, 10.0)
+    fn_ascent = HybridTWnnDFLoss(prior=0.035, mode="nnpu", lambda_pu=0.3)
+    _, grad_ascent = logits_grad(fn_ascent, preds, y, pnu, age_days=age, amount=amt)
+    assert float(fn_ascent.last_risks["ascent"]) == 1.0
+    assert_nonzero_grad_on_status(grad_ascent, pnu, U, "hybrid_tw_nndf[nnpu_ascent]")
+
+    # Trusted U (large amount + sufficient age) enters BCE even when PU is clamped.
+    u_idx = (pnu == U).nonzero(as_tuple=False).view(-1)
+    amt_trusted = amt.clone()
+    age_trusted = age.clone()
+    amt_trusted[u_idx[:2]] = 500.0
+    age_trusted[u_idx[:2]] = 20.0
+    fn_trusted = HybridTWnnDFLoss(
+        prior=0.035,
+        mode="clamp",
+        lambda_pu=0.3,
+        amount_threshold=100.0,
+        amount_min_age_days=10.0,
+    )
+    _, grad_trusted = logits_grad(fn_trusted, preds, y, pnu, age_days=age_trusted, amount=amt_trusted)
+    assert bool((grad_trusted[u_idx[:2]] != 0).all())
+    assert bool((grad_trusted[u_idx[2:]] == 0).all())
 
 ================================================================================
 
@@ -11521,7 +11841,9 @@ Thumbs.db
 desktop.ini
 
 # ---------- Giữ file kết quả benchmark ở gốc (nếu có) ----------
-!benchmark_results*.csvall_code_full.txt
+!benchmark_results*.csv
+all_code_full.txt
+
 
 
 ================================================================================

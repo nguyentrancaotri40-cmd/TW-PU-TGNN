@@ -59,3 +59,9 @@ benchmark:
           u_conf_filter: true
           u_conf_hi: 0.80
           u_conf_lo: 0.10
+
+  nnpu_sweep:
+    lambda_pu: [0.1, 0.3, 0.5]
+    lr_nnpu_head: [0.0005, 0.001, 0.003]
+    warmup_epochs: [0, 2, 5]
+    prior_grid: [0.005, 0.01, 0.015, 0.02, 0.03]
