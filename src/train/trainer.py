@@ -30,7 +30,7 @@ import torch
 import torch.nn as nn
 
 from src.losses.calibration import (
-    MatureTemperatureTracker, SlidingWindowPrior, estimate_val_prior, sliding_window_prior, unlabeled_prior,
+    MatureTemperatureTracker, SlidingWindowPrior, estimate_val_prior, get_validation_prior, sliding_window_prior, unlabeled_prior,
     unlabeled_prior_raw, young_counts, adjusted_population_prior,
 )
 from src.losses.maturity_mask import MaturityMaskLoss
@@ -284,7 +284,7 @@ def build_training_loss(
             prior_estimated=prior_auto,
         )
 
-        if prior_mode in ("sliding_window", "sliding_unlabeled"):
+        if prior_mode in ("sliding_window", "sliding_unlabeled") and val_ds is None:
             sw = sliding_window_prior(
                 full.y_obs,
                 age_all,
@@ -351,7 +351,8 @@ def build_training_loss(
             prior = float(cfg.prior)
             source = "config"
         elif val_ds is not None:
-            prior = estimate_val_prior(val_ds, window_days=window)
+            # FIX: Dùng Validation Prior thay vì Sliding Unlabeled
+            prior = get_validation_prior(val_ds, window)
             source = "validation"
             info.update(prior_val=float(prior), prior_estimated=float(prior))
         else:
@@ -466,6 +467,7 @@ def compute_batch_loss(
                 "Oracle run needs y_true in the train batches "
                 "(expose_train_true_labels=True)."
             )
+        # FIX: Đảm bảo Oracle dùng y_true
         y = labels["y_true"]
     else:
         y = labels["y_obs"]

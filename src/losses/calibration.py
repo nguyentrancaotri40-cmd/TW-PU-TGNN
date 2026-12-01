@@ -419,6 +419,37 @@ def estimate_val_prior(
     return _clip(float(y.reshape(-1)[mask].float().mean()), eps)
 
 
+# FIX: Thêm hàm tính prior từ Validation Set
+def get_validation_prior(
+    val_loader: Any,
+    maturity_window: float | None = None,
+    *,
+    eps: float = PRIOR_EPS,
+) -> float:
+    """Compute positive class prior ``pi`` from the validation set (with maturity fallback)."""
+    if hasattr(val_loader, "data") and TXN in val_loader.data:
+        return estimate_val_prior(val_loader, window_days=maturity_window, mature_only=False, eps=eps)
+
+    ys: list[Tensor] = []
+    for batch in val_loader:
+        store = batch[TXN] if hasattr(batch, "__getitem__") and TXN in batch else batch
+        bs = int(store.batch_size) if hasattr(store, "batch_size") else store.time.numel()
+        if hasattr(store, "y_true"):
+            ys.append(store.y_true.reshape(-1)[:bs].float().cpu())
+        elif hasattr(store, "y_obs"):
+            y_b = store.y_obs.reshape(-1)[:bs].float().cpu()
+            if maturity_window is not None and hasattr(store, "time"):
+                ref_cut = float(getattr(batch, "label_cut", getattr(batch, "t_end", 0.0)))
+                age_days = (ref_cut - store.time.reshape(-1)[:bs].double().cpu()) / 86400.0
+                mature = age_days >= float(maturity_window)
+                if bool(mature.any()):
+                    y_b = y_b[mature]
+            ys.append(y_b)
+    if not ys:
+        raise ValueError("No validation rows found in val_loader to estimate the prior.")
+    return _clip(float(torch.cat(ys).mean()), eps)
+
+
 def grid_search_prior(
     eval_fn: Callable[[float], float],
     prior_grid: Sequence[float] = DEFAULT_PRIOR_GRID,
@@ -453,7 +484,7 @@ def grid_search_prior(
 
 __all__ = [
     "PriorEstimate", "sliding_window_prior", "young_counts", "unlabeled_prior", "unlabeled_prior_raw",
-    "adjusted_population_prior", "estimate_val_prior", "grid_search_prior", "DEFAULT_PRIOR_GRID",
+    "adjusted_population_prior", "estimate_val_prior", "get_validation_prior", "grid_search_prior", "DEFAULT_PRIOR_GRID",
     "TemperatureScaler", "TemperatureScaling", "MatureTemperatureTracker", "SlidingWindowPrior",
     "calibrated_prior", "combine_sliding_and_calibrated_prior", "PRIOR_EPS", "T_MIN_DEFAULT", "T_MAX_DEFAULT",
 ]

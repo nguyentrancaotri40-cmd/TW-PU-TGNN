@@ -173,6 +173,7 @@ class ModularTemporalGNN(nn.Module):
         spatial = h[TXN][:bs]  # seeds are the first ``batch_size`` transaction nodes
         if not self.use_temporal:
             return spatial
+        # FIX: Đảm bảo Temporal được gọi
         temporal = self._temporal_encode(store, h_txn0, bs)
         return self.fuse(torch.cat([spatial, temporal], dim=-1))
 

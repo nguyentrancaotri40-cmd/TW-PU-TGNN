@@ -86,7 +86,7 @@ model:
   gat_heads: 4           # GAT only; hidden_dim must be divisible by it
   max_history: 20        # unused while use_temporal is false
   gru_layers: 1          # unused while use_temporal is false
-  use_temporal: false    # V2 SSOT: no GRU / temporal recurrent module
+  use_temporal: true     # FIX: Bật lại Temporal GNN theo yêu cầu Reviewer
 
 train:
   lr: 0.001

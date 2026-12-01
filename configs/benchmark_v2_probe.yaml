@@ -10,14 +10,14 @@ benchmark:
       backbone: sage
       losses: [naive_bce, maturity_mask]
       lp: false
-      use_temporal: false
+      use_temporal: true # FIX: Bật lại Temporal GNN theo yêu cầu Reviewer
 
     v2_probe:
       enabled: true
       backbone: sage
       losses: [tw_nndf]
       lp: false
-      use_temporal: false
+      use_temporal: true # FIX: Bật lại Temporal GNN theo yêu cầu Reviewer
 
       # All variants retain the SSOT cost-sensitive amount weighting and amount-aware trusted-U mask.
       # The variants differ only in the selected V2 ablation dimension(s).
