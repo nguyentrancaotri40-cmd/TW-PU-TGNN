@@ -45,7 +45,7 @@ from torch.nn.utils.rnn import pack_padded_sequence
 from torch_geometric.data import HeteroData
 from torch_geometric.nn import GATConv, HeteroConv, SAGEConv
 
-from src.data.loader import SECONDS_PER_DAY
+from src.data.ieee_loader import SECONDS_PER_DAY
 from src.graph.builder import TXN
 
 ConvType = Literal["sage", "gat"]

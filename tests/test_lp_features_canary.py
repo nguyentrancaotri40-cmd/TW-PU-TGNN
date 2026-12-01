@@ -12,7 +12,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("torch_geometric")
 from torch_geometric.data import HeteroData  # noqa: E402
 
-from src.data.loader import SECONDS_PER_DAY  # noqa: E402
+from src.data.ieee_loader import SECONDS_PER_DAY  # noqa: E402
 from src.features.lp_features import (  # noqa: E402
     LP_FEATURE_NAMES, N_LP_FEATURES, LPFeatureTransform, compute_lp_features, lp_transform_from_config,
 )

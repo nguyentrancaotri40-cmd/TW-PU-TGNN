@@ -16,7 +16,7 @@ import pandas as pd
 import pytest
 
 from src.data.delay_simulator import assign_pnu_masks, pnu_diagnostics, simulate_delay
-from src.data.loader import (
+from src.data.ieee_loader import (
     DETECTION_COL,
     ID_COL,
     IN_TRAIN_VIEW_COL,
@@ -30,7 +30,7 @@ from src.data.loader import (
     get_feature_columns,
     get_time_stats,
 )
-from src.data.splitter import compute_split_boundaries, temporal_split
+from src.data.ieee_splitter import compute_split_boundaries, temporal_split
 
 # --------------------------------------------------------------------------- #
 # Dummy data (self-contained, mimics IEEE-CIS: relative seconds starting at day 1)

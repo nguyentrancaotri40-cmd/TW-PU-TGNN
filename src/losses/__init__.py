@@ -25,7 +25,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
-from src.data.loader import SECONDS_PER_DAY
+from src.data.ieee_loader import SECONDS_PER_DAY
 from src.graph.builder import PNU_CODES
 
 PNU_P: int = PNU_CODES["P"]

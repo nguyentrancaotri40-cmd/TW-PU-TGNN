@@ -61,7 +61,7 @@ import torch
 from torch import Tensor
 from torch_geometric.data import HeteroData
 
-from src.data.loader import SECONDS_PER_DAY
+from src.data.ieee_loader import SECONDS_PER_DAY
 from src.graph.builder import TXN
 
 LP_FEATURE_NAMES: tuple[str, ...] = ("lp_n_labeled", "lp_n_fraud", "lp_fraud_rate", "lp_has_fraud")

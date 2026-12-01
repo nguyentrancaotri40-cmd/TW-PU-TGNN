@@ -269,7 +269,7 @@ def fill_categorical_missing(df: pd.DataFrame, token: str = MISSING_TOKEN) -> pd
 
 
 # --------------------------------------------------------------------------- #
-# Feature-column guards (used by tests/test_leakage.py and prepare_data.py)
+# Feature-column guards (used by tests/test_leakage.py and prepare_ieee.py)
 # --------------------------------------------------------------------------- #
 def get_feature_columns(df: pd.DataFrame, exclude: Iterable[str] = ()) -> list[str]:
     """Columns allowed in the feature matrix ``X``.

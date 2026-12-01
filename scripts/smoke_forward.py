@@ -3,7 +3,7 @@
 
     python scripts/smoke_forward.py --processed_dir data/processed/delay_low --backbone both
 
-Needs the processed graphs from scripts/prepare_data.py and pyg-lib. Prints shapes, P/N/U counts,
+Needs the processed graphs from scripts/prepare_ieee.py and pyg-lib. Prints shapes, P/N/U counts,
 the estimated prior and each loss value (expect roughly ln 2 = 0.69 at initialisation), and exits
 with status 1 if a check fails.
 """

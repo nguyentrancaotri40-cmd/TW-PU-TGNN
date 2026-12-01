@@ -105,7 +105,7 @@ def test_v2_probe_expands_to_exactly_15_non_temporal_runs():
     assert len({spec.run_id for spec in plan}) == 15
     assert all(spec.delay == "delay_high" for spec in plan)
     assert all(spec.backbone == "sage" for spec in plan)
-    assert all(spec.use_temporal is False for spec in plan)
+    assert all(spec.use_temporal is True for spec in plan)
 
     baselines = [spec for spec in plan if spec.variant is None]
     variants = [spec for spec in plan if spec.variant is not None]

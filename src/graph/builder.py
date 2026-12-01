@@ -61,7 +61,7 @@ import pandas as pd
 import torch
 from torch_geometric.data import HeteroData
 
-from src.data.loader import (
+from src.data.ieee_loader import (
     AMOUNT_COL,
     DETECTION_COL,
     ID_COL,
@@ -74,7 +74,7 @@ from src.data.loader import (
     Y_OBS_COL,
     assert_no_label_columns,
 )
-from src.data.splitter import SplitBoundaries
+from src.data.ieee_splitter import SplitBoundaries
 
 logger = logging.getLogger(__name__)
 

@@ -33,7 +33,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from src.data.loader import (
+from src.data.ieee_loader import (
     AMOUNT_COL,
     ID_COL,
     SECONDS_PER_DAY,
@@ -44,7 +44,7 @@ from src.data.loader import (
     TimeStats,
     get_time_stats,
 )
-from src.data.splitter import SplitBoundaries, compute_split_boundaries, summarize_splits, temporal_split
+from src.data.ieee_splitter import SplitBoundaries, compute_split_boundaries, summarize_splits, temporal_split
 
 PROFILE_COLS = [ID_COL, TARGET_COL, TIME_COL, AMOUNT_COL]
 DRIFT_Z = 3.0          # |z| above this flags a week (exploratory, not a test)

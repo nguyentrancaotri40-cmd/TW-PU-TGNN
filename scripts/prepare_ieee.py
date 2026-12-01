@@ -11,7 +11,7 @@ Pipeline
 
 Usage (from the repo root)::
 
-    python scripts/prepare_data.py --data_dir data --out_dir data/processed \\
+    python scripts/prepare_ieee.py --data_dir data --out_dir data/processed \\
         --config configs/base.yaml --delay_config configs/delay_low.yaml
 
 Output folder: ``<out_dir>/<delay_config stem>/`` (e.g. ``data/processed/delay_low``)
@@ -46,8 +46,8 @@ import torch_geometric
 import yaml
 
 from src.data.delay_simulator import DelayParams, assign_pnu_masks, pnu_diagnostics, simulate_delay
-from src.data.loader import AMOUNT_COL, TARGET_COL, DataLoader, get_time_stats
-from src.data.splitter import compute_split_boundaries, summarize_splits, temporal_split
+from src.data.ieee_loader import AMOUNT_COL, TARGET_COL, DataLoader, get_time_stats
+from src.data.ieee_splitter import compute_split_boundaries, summarize_splits, temporal_split
 from src.graph.builder import TXN, GraphBuilder, GraphConfig, validate_phase_graph
 
 

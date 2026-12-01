@@ -1,68 +1,95 @@
-# configs/base_nnpu.yaml
-# V2 config: identical to base.yaml outside the loss block.
-
 seed: 42
-seeds: [42, 43, 44]
-
+seeds:
+- 42
+- 43
+- 44
 paths:
   data_dir: data
   processed_dir: data/processed
   results_dir: results
   checkpoints_dir: checkpoints
-
 split:
   train_ratio: 0.65
   val_ratio: 0.16
   test_ratio: 0.19
   by: time
   snap_to_day: true
-
 features:
   lp_features:
     enabled: false
     maturity_window_days: null
     negative_rule: maturity_window
     log1p_counts: true
-
 graph:
   entities:
     card:
-      key_cols: [card1, card2, card3, card4, card5, card6]
-      required_cols: [card1]
+      key_cols:
+      - card1
+      - card2
+      - card3
+      - card4
+      - card5
+      - card6
+      required_cols:
+      - card1
       max_degree: 2000
     device:
-      key_cols: [DeviceInfo, id_30, id_31]
-      required_cols: [DeviceInfo]
+      key_cols:
+      - DeviceInfo
+      - id_30
+      - id_31
+      required_cols:
+      - DeviceInfo
       max_degree: 2000
     email:
-      key_cols: [P_emaildomain]
-      required_cols: [P_emaildomain]
+      key_cols:
+      - P_emaildomain
+      required_cols:
+      - P_emaildomain
       max_degree: 2000
     addr:
-      key_cols: [addr1, addr2]
-      required_cols: [addr1]
+      key_cols:
+      - addr1
+      - addr2
+      required_cols:
+      - addr1
       max_degree: 2000
-
   features:
-    onehot_cols: [ProductCD, card4, card6, M1, M2, M3, M4, M5, M6, M7, M8, M9]
-    numeric_exclude: [card1, addr1, addr2]
+    onehot_cols:
+    - ProductCD
+    - card4
+    - card6
+    - M1
+    - M2
+    - M3
+    - M4
+    - M5
+    - M6
+    - M7
+    - M8
+    - M9
+    numeric_exclude:
+    - card1
+    - addr1
+    - addr2
     max_categories: 30
     max_missing_ratio: 0.9
     clip_z: 10.0
     add_missing_ratio: true
     email:
-      cols: [P_emaildomain]
+      cols:
+      - P_emaildomain
       top_k: 10
       add_frequency: true
-
 sampler:
-  num_neighbors: [15, 10]
+  num_neighbors:
+  - 15
+  - 10
   batch_size: 1024
   eval_batch_size: 2048
   temporal_strategy: uniform
   strict_time: false
   num_workers: 0
-
 model:
   backbone: sage
   hidden_dim: 128
@@ -72,34 +99,31 @@ model:
   gat_heads: 4
   max_history: 20
   gru_layers: 1
-  use_temporal: false
-
+  use_temporal: true
 train:
   lr: 0.001
-  weight_decay: 0.00001
+  weight_decay: 1.0e-05
   epochs: 30
   patience: 5
   warmup_epochs: 1
   min_delta: 0.0
   monitor: pr_auc
   grad_clip: 1.0
-
 eval:
   fpr: 0.01
   review_cost: 0.0
-
 loss:
   name: naive_bce
-  delay_ipw: {lam: 0.23}
-
+  delay_ipw:
+    lam: 0.23
   maturity_mask:
     amount_aware: false
     amount_quantile: 0.95
     amount_min_age_days: null
-
   tw_nndf:
     variant: hybrid
-    unlabeled_statuses: [U]
+    unlabeled_statuses:
+    - U
     mode: nnpu
     beta: 0.0
     gamma: 1.0
@@ -112,4 +136,44 @@ loss:
     amount_aware: true
     amount_quantile: 0.95
     amount_min_age_days: null
-    calibration: {enabled: true, max_samples: 200000, t_min: 0.5, t_max: 4.0}
+    calibration:
+      enabled: true
+      max_samples: 200000
+      t_min: 0.5
+      t_max: 4.0
+elliptic:
+  data_dir: data/Elliptic/raw
+  processed_dir: data/Elliptic/processed
+  results_dir: results_elliptic
+  split:
+    train_steps:
+    - 1
+    - 34
+    val_steps:
+    - 35
+    - 40
+    test_steps:
+    - 41
+    - 49
+    step_days: 1.0
+  delays:
+    delay_low:
+      mode: weibull
+      maturity_window_days: 7
+      params:
+        shape: 1.3
+        scale_days: 3.0
+        amount_exponent: 0.0
+        cap_days: 7
+        min_delay_hours: 1.0
+        seed: 42
+    delay_high:
+      mode: weibull
+      maturity_window_days: 30
+      params:
+        shape: 1.3
+        scale_days: 12.0
+        amount_exponent: 0.0
+        cap_days: 30
+        min_delay_hours: 1.0
+        seed: 42

@@ -40,7 +40,7 @@ from typing import Any, Literal, Mapping
 import numpy as np
 import pandas as pd
 
-from src.data.loader import (
+from src.data.ieee_loader import (
     AMOUNT_COL,
     DETECTION_COL,
     ID_COL,

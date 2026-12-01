@@ -125,3 +125,22 @@ loss:
     amount_quantile: 0.95
     amount_min_age_days: null    # null -> W/2
     calibration: {enabled: true, max_samples: 200000, t_min: 0.5, t_max: 4.0}   # t_min 0.25 -> 0.5 (U gradient)
+
+elliptic:
+  data_dir: data/Elliptic/raw
+  processed_dir: data/Elliptic/processed
+  results_dir: results_elliptic
+  split:
+    train_steps: [1, 34]
+    val_steps: [35, 40]
+    test_steps: [41, 49]
+    step_days: 1.0
+  delays:
+    delay_low:
+      mode: weibull
+      maturity_window_days: 7
+      params: {shape: 1.3, scale_days: 3.0, amount_exponent: 0.0, cap_days: 7, min_delay_hours: 1.0, seed: 42}
+    delay_high:
+      mode: weibull
+      maturity_window_days: 30
+      params: {shape: 1.3, scale_days: 12.0, amount_exponent: 0.0, cap_days: 30, min_delay_hours: 1.0, seed: 42}

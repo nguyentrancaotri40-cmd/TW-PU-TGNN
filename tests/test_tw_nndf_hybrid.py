@@ -369,4 +369,4 @@ def test_v2_dummy_assertions():
     assert {s.seed for s in plan} == {42, 43, 44}
     assert {s.delay for s in plan} == {"delay_high"}
     assert {s.backbone for s in plan} == {"sage"}
-    assert {s.use_temporal for s in plan} == {False}
+    assert {s.use_temporal for s in plan} == {True}

@@ -36,7 +36,7 @@ SEED_ATTRS = ("y_obs", "pnu", "amount", "tid", "time", "detection_time", "in_tra
 
 
 def load_phase_graph(path: str | Path, validate: bool = True) -> HeteroData:
-    """Load a ``.pt`` phase graph written by ``scripts/prepare_data.py``.
+    """Load a ``.pt`` phase graph written by ``scripts/prepare_ieee.py``.
 
     ``weights_only=False`` is required because the file stores a PyG object; only
     load files you produced yourself.
@@ -181,7 +181,7 @@ def load_phase_datasets(
 
 
 def read_meta(processed_dir: str | Path) -> dict[str, Any]:
-    """Read ``meta.json`` written by ``prepare_data.py`` (boundaries, delay, stats)."""
+    """Read ``meta.json`` written by ``prepare_ieee.py`` (boundaries, delay, stats)."""
     return json.loads((Path(processed_dir) / "meta.json").read_text(encoding="utf-8"))
 
 

@@ -19,7 +19,7 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
-from src.data.loader import (
+from src.data.ieee_loader import (
     AMOUNT_COL,
     ID_COL,
     SECONDS_PER_DAY,
