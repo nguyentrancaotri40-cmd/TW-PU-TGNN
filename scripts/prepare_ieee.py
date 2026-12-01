@@ -81,6 +81,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--delay_config", type=str, default=str(REPO_ROOT / "configs" / "delay_low.yaml"))
     p.add_argument("--nrows", type=int, default=None, help="Read only the first N transaction rows (debug).")
     p.add_argument("--no_identity", action="store_true", help="Skip train_identity.csv (the device entity disappears).")
+    p.add_argument("--no_cap", action="store_true", help="Disable max_degree super-node capping (for processed_nocap).")
     p.add_argument("--overwrite", action="store_true", help="Replace an existing output folder.")
     return p.parse_args()
 
@@ -115,6 +116,9 @@ def _jsonable(obj: Any) -> Any:
 def main() -> None:
     args = parse_args()
     cfg = load_config(Path(args.config), Path(args.delay_config))
+    if args.no_cap:
+        for ent_cfg in (cfg.get("graph", {}).get("entities") or {}).values():
+            ent_cfg["max_degree"] = None
     paths = cfg.get("paths", {})
     data_dir = _resolve(args.data_dir, paths.get("data_dir", "data"))
     out_root = _resolve(args.out_dir, paths.get("processed_dir", "data/processed"))
@@ -187,7 +191,6 @@ def main() -> None:
         del data
 
     # 5) metadata ------------------------------------------------------------
-    torch.save(builder.state_dict(), out_dir / "builder_state.pt")
     meta = {
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "config": cfg,
@@ -203,7 +206,7 @@ def main() -> None:
                      "torch_geometric": torch_geometric.__version__, "pandas": pd.__version__, "numpy": np.__version__},
     }
     (out_dir / "meta.json").write_text(json.dumps(_jsonable(meta), indent=2), encoding="utf-8")
-    print(f"[5/5] Wrote builder_state.pt and meta.json to {out_dir}  (total {time.time() - t0:,.0f}s)")
+    print(f"[5/5] Wrote meta.json to {out_dir}  (total {time.time() - t0:,.0f}s)")
 
 
 if __name__ == "__main__":

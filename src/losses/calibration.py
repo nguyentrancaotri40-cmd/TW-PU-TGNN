@@ -419,6 +419,48 @@ def estimate_val_prior(
     return _clip(float(y.reshape(-1)[mask].float().mean()), eps)
 
 
+# FIX(Spec): Ước lượng pi trên cohort đã chín hoàn toàn trong sliding-window + clamp + log pi_est vs pi_true
+def estimate_mature_cohort_prior(
+    y_obs: Tensor,
+    pnu_status: Tensor,
+    age_days: Tensor,
+    window_days: float,
+    *,
+    in_train_view: Tensor | None = None,
+    span_days: float = 14.0,
+    n_windows: int = 3,
+    min_prior: float = 0.005,
+    max_prior: float = 0.10,
+    y_true: Tensor | None = None,
+    eps: float = PRIOR_EPS,
+) -> float:
+    """Estimate unlabeled prior ``pi`` from the fully matured cohort in the sliding window, clamped to [min_prior, max_prior]."""
+    sw = sliding_window_prior(
+        y_obs,
+        age_days,
+        window_days,
+        in_train_view=in_train_view,
+        span_days=span_days,
+        n_windows=n_windows,
+        eps=eps,
+    )
+    pi_pop = adjusted_population_prior(y_obs, pnu_status, age_days, window_days, in_train_view, eps=eps)
+    n_p, n_u = young_counts(pnu_status, age_days, window_days, in_train_view)
+    if n_u > 0:
+        # Blend mature sliding rate with population-adjusted unlabeled prior and clamp to safe bounds.
+        raw_u = unlabeled_prior(pi_pop, n_p, n_u, eps=eps, min_prior=min_prior)
+        pi_est = 0.5 * raw_u + 0.5 * min(float(sw.prior), max_prior)
+    else:
+        pi_est = float(sw.prior)
+    pi_clamped = float(min(max(pi_est, min_prior), max_prior))
+    if y_true is not None:
+        view = _view_mask(y_obs.reshape(-1), in_train_view)
+        u_mask = view & (pnu_status.reshape(-1) == PNU_U)
+        pi_true = float(y_true.reshape(-1)[u_mask].float().mean()) if bool(u_mask.any()) else float("nan")
+        print(f"[Prior] pi_est={pi_clamped:.5f} (raw_sw={sw.prior:.5f}, pop={pi_pop:.5f}) vs pi_true={pi_true:.5f}")
+    return _clip(pi_clamped, eps)
+
+
 # FIX: Thêm hàm tính prior từ Validation Set
 def get_validation_prior(
     val_loader: Any,
@@ -484,7 +526,7 @@ def grid_search_prior(
 
 __all__ = [
     "PriorEstimate", "sliding_window_prior", "young_counts", "unlabeled_prior", "unlabeled_prior_raw",
-    "adjusted_population_prior", "estimate_val_prior", "get_validation_prior", "grid_search_prior", "DEFAULT_PRIOR_GRID",
+    "adjusted_population_prior", "estimate_mature_cohort_prior", "estimate_val_prior", "get_validation_prior", "grid_search_prior", "DEFAULT_PRIOR_GRID",
     "TemperatureScaler", "TemperatureScaling", "MatureTemperatureTracker", "SlidingWindowPrior",
     "calibrated_prior", "combine_sliding_and_calibrated_prior", "PRIOR_EPS", "T_MIN_DEFAULT", "T_MAX_DEFAULT",
 ]

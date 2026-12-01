@@ -5,60 +5,83 @@
 #  - max_hours 28 -> 11 (một session Kaggle GPU tối đa ~12 h; tổng quota tuần vẫn do bạn kiểm soát qua nhiều lần resume)
 # =====================================================================
 benchmark:
-  seeds: [42, 43, 44]
-  # Each delay name = a folder data/processed/<name>, produced by
-  #   python scripts/prepare_data.py --delay_config configs/<name>.yaml
+  seeds: [42, 43, 44, 45, 46]
+  # Each delay name = a folder under --processed_root (e.g. data/IEEE-CIS/processed_cap2000/<name>),
+  # produced by: python scripts/prepare_ieee.py --delay_config configs/<name>.yaml
   delays: [delay_low, delay_high, delay_very_high]
   backbone: sage
   # Per INVOCATION guard: the runner stops cleanly before this many hours (CLI --max_hours overrides it).
   # A Kaggle GPU session lasts at most ~12 h, so stay below it and re-run the same command to resume.
-  # Group order below = priority: the 72 method runs first, the 18 oracle runs last.
+  # Group order below = priority: the 120 method runs first, the 30 oracle runs last.
   max_hours: 11.0
   lam_by_delay:                 # ln2 / median of the truncated Weibull at the reference amount
     delay_low: 0.324            # median ~2.14 d  (scale 3,  shape 1.3, cap 7)
     delay_high: 0.080           # median ~8.68 d  (scale 12, shape 1.3, cap 30)
     delay_very_high: 0.040      # median ~17.27 d (scale 27, shape 1.3, cap 45)
   groups:
-    main_sage:                  # 4 methods x 3 delays x 3 seeds = 36 runs (naive_bce = A0)
+    main_sage:                  # 4 methods x 3 delays x 5 seeds = 60 runs (naive_bce = A0)
       enabled: true
       backbone: sage
       losses: [naive_bce, maturity_mask, delay_ipw, tw_nndf]
-      lp: false
-      use_temporal: false
-    main_gat:                   # secondary backbone, 36 runs -> the 72 method runs end here
+      lp: true
+      use_temporal: true
+    main_gat:                   # secondary backbone, 60 runs -> the 120 method runs end here
       enabled: true
       backbone: gat
       losses: [naive_bce, maturity_mask, delay_ipw, tw_nndf]
-      lp: false
-      use_temporal: false
-    oracle_sage:                # NaiveBCE on y_true (Recovery Ratio), 9 runs, run AFTER the methods
+      lp: true
+      use_temporal: true
+    oracle_sage:                # NaiveBCE on y_true (Recovery Ratio), 15 runs, run AFTER the methods
       enabled: true
       backbone: sage
       oracle: true
-      use_temporal: false
-    oracle_gat:                 # 9 runs
+      lp: true
+      use_temporal: true
+    oracle_gat:                 # 15 runs
       enabled: true
       backbone: gat
       oracle: true
-      use_temporal: false
+      lp: true
+      use_temporal: true
     lp_naive:
       enabled: false
       losses: [naive_bce]
       lp: true
-      use_temporal: false
+      use_temporal: true
     ablation_pu_only:           # Ablation: PU-only TW-nnDF (no BCE term) vs the hybrid main method
       enabled: false
       backbone: sage
       losses: [tw_nndf]
-      lp: false
-      use_temporal: false
+      lp: true
+      use_temporal: true
       variants:
         pu_only:
           variant: pu_only
     prior_sensitivity:
       enabled: false
       losses: [tw_nndf]
-      lp: false
-      use_temporal: false
+      lp: true
+      use_temporal: true
       delays: [delay_low, delay_high]
       priors_by_delay: {delay_high: [0.0139], delay_low: [0.0182]}
+    sweep_lambda:               # FIX(Spec): quét lambda chỉ trên Validation (seed=42) để chọn lambda*
+      enabled: false
+      backbone: sage
+      losses: [tw_nndf]
+      lp: true
+      use_temporal: true
+      delays: [delay_high]
+      seeds: [42]
+      val_only: true
+      variants:
+        lam_0.1: {lambda_pu: 0.1}
+        lam_0.5: {lambda_pu: 0.5}
+        lam_1.0: {lambda_pu: 1.0}
+        lam_2.0: {lambda_pu: 2.0}
+        lam_5.0: {lambda_pu: 5.0}
+    ablation_nocap:             # Ablation trên bản IEEE-CIS/processed_nocap
+      enabled: false
+      backbone: sage
+      losses: [naive_bce, maturity_mask, tw_nndf]
+      lp: true
+      use_temporal: true

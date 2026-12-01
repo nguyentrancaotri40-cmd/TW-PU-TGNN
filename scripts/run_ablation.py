@@ -227,8 +227,11 @@ def execute_spec(
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Run TW-PU-TGNN ablation study and nnPU sweeps.")
-    p.add_argument("--config", type=Path, default=REPO_ROOT / "configs" / "base_nnpu.yaml")
-    p.add_argument("--bench_config", type=Path, default=REPO_ROOT / "configs" / "benchmark_v2_probe.yaml")
+    p.add_argument("--config", type=Path, default=REPO_ROOT / "configs" / "base.yaml")
+    p.add_argument("--bench_config", type=Path, default=REPO_ROOT / "configs" / "benchmark.yaml")
+    p.add_argument("--dataset", choices=("ieee", "elliptic"), default="ieee")
+    p.add_argument("--processed_root", type=Path, default=None,
+                   help="Explicit processed root (default: data/IEEE-CIS/processed_nocap for ieee).")
     p.add_argument("--delay", type=str, default="delay_high")
     p.add_argument("--backbone", type=str, default="sage", choices=("sage", "gat"))
     p.add_argument("--seeds", type=int, nargs="+", default=[42])
@@ -241,7 +244,13 @@ def main() -> None:
 
     base_cfg = load_config(args.config)
     bench_cfg = yaml.safe_load(args.bench_config.read_text(encoding="utf-8"))
-    processed_dir = REPO_ROOT / base_cfg["paths"]["processed_dir"] / args.delay
+    if args.processed_root is not None:
+        proc_root = args.processed_root
+    elif args.dataset == "elliptic":
+        proc_root = REPO_ROOT / "data" / "Elliptic" / "processed"
+    else:
+        proc_root = REPO_ROOT / "data" / "IEEE-CIS" / "processed_nocap"
+    processed_dir = proc_root / args.delay
 
     specs = build_ablation_specs(args.delay, args.backbone, args.seeds, bench_cfg, mode=args.mode)
     done = load_done_ids(args.results)

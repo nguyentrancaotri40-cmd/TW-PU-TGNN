@@ -139,7 +139,7 @@ def build_plan(bench: Mapping[str, Any]) -> list[RunSpec]:
                         raise ValueError(f"group '{gname}': priors_by_delay only makes sense for tw_nndf")
 
                     for var in variants:
-                        for seed in seeds:
+                        for seed in [int(s) for s in g.get("seeds", seeds)]:
                             spec = RunSpec(group=gname, delay=delay, loss=loss, oracle=oracle,
                                            backbone=str(g.get("backbone", default_backbone)),
                                            use_temporal=bool(g.get("use_temporal", True)), lp=bool(g.get("lp", False)),
@@ -401,7 +401,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Run the DelayGraphBench matrix with auto-resume.")
     p.add_argument("--config", default=str(REPO_ROOT / "configs" / "base.yaml"))
     p.add_argument("--benchmark", default=str(REPO_ROOT / "configs" / "benchmark.yaml"))
-    p.add_argument("--processed_root", default=str(REPO_ROOT / "data" / "processed"))
+    p.add_argument("--dataset", choices=["ieee", "elliptic"], default="ieee",
+                   help="Dataset name ('ieee' -> processed_cap2000 default, 'elliptic' -> Elliptic/processed default)")
+    p.add_argument("--processed_root", default=None,
+                   help="Explicit processed root directory (no fallback to legacy data/processed).")
     p.add_argument("--results", default=str(REPO_ROOT / "results" / "benchmark_results.csv"))
     p.add_argument("--details_dir", default=str(REPO_ROOT / "results" / "runs"))
     p.add_argument("--seed_results", default=None,
@@ -466,8 +469,16 @@ def main(argv: Sequence[str] | None = None, run_fn: Callable[..., dict[str, Any]
         results = REPO_ROOT / "results" / "smoke" / "benchmark_results_smoke.csv"
         details = REPO_ROOT / "results" / "smoke" / "runs"
         max_batches, allow_lam = 20, True
-    root = Path(args.processed_root)
+    if args.processed_root is not None:
+        root = Path(args.processed_root)
+    elif args.dataset == "elliptic":
+        rel = base_cfg.get("elliptic", {}).get("processed_dir", "data/Elliptic/processed")
+        root = Path(rel) if Path(rel).is_absolute() else REPO_ROOT / rel
+    else:
+        rel = base_cfg.get("paths", {}).get("processed_dir", "data/IEEE-CIS/processed_cap2000")
+        root = Path(rel) if Path(rel).is_absolute() else REPO_ROOT / rel
 
+    print(f"[benchmark] dataset={args.dataset} processed_root={root}")
     print(f"[benchmark] pre-registration status: {PREREG_STATUS.upper()} (the run matrix is not frozen)")
     print(f"[benchmark] {summarize_plan(plan)}")
     missing_dirs = sorted({s.delay for s in plan if not (root / s.delay / "meta.json").exists()})

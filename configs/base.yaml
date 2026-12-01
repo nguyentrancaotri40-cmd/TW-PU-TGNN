@@ -9,11 +9,11 @@
 # calibration with T >= 0.5). tests/test_config_nnpu.py checks that the two files differ nowhere else.
 
 seed: 42
-seeds: [42, 43, 44]            # 3 seeds -> 95% CI against the naive baseline A0
+seeds: [42, 43, 44, 45, 46]    # FIX(Spec): 5 seeds 42..46 -> 95% CI against A0
 
 paths:
-  data_dir: data               # folder with train_transaction.csv / train_identity.csv
-  processed_dir: data/processed
+  data_dir: data/IEEE-CIS/raw
+  processed_dir: data/IEEE-CIS/processed_cap2000
   results_dir: results
   checkpoints_dir: checkpoints
 
@@ -27,7 +27,7 @@ split:                         # temporal split over the time span, day-aligned
 # Top-level features (read by load_phase_datasets(features_cfg=...), NOT graph.features).
 features:
   lp_features:
-    enabled: false       # true -> model_in_dim = feature_dim + 4 (461)
+    enabled: true        # FIX(Spec): bật LP features (chỉ từ nhãn quá khứ đã chín)
     maturity_window_days: null
     negative_rule: maturity_window
     log1p_counts: true
@@ -70,7 +70,7 @@ graph:
 
 sampler:
   num_neighbors: [15, 10]      # per hop (effective fan-out ~[1, 10]: <= 1 neighbour per entity type in hop 1)
-  batch_size: 1024
+  batch_size: 256              # FIX(Spec): batch_size=256
   eval_batch_size: 2048
   temporal_strategy: uniform   # uniform | last
   strict_time: false           # MAIN PROTOCOL: t_src <= t_dst, so same-second neighbours ARE allowed (input_time = seed time).
@@ -79,7 +79,7 @@ sampler:
 
 model:
   backbone: sage         # sage (main) | gat (secondary check)
-  hidden_dim: 128
+  hidden_dim: 64         # FIX(Spec): hidden_dim=64
   num_layers: 2
   dropout: 0.2
   entity_embedding_dim: 32
@@ -91,9 +91,10 @@ model:
 train:
   lr: 0.001
   weight_decay: 0.00001
-  epochs: 30
-  patience: 5
+  epochs: 100            # FIX(Spec): epochs=100
+  patience: 10           # FIX(Spec): patience=10
   warmup_epochs: 1
+  nnpu_warmup_epochs: 5  # FIX(Spec): 5 epochs đầu train Maturity-Masked BCE, epoch 6+ switch sang TW-nnDF
   min_delta: 0.0
   monitor: pr_auc        # VALIDATION
   grad_clip: 1.0         # null disables

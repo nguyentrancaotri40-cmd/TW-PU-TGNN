@@ -154,7 +154,10 @@ class TimeWindowNNDFLoss(nn.Module):
         if a.numel() != n:
             raise ValueError("amount must have the same length as preds.")
 
-        return (a / self.amount_ref).clamp(min=0.0, max=self.max_weight)
+        # FIX(Spec): Cost-Sensitive w = log1p(TransactionAmt) chuẩn hóa mean=1.0 trong batch
+        w = torch.log1p(a.clamp(min=0.0))
+        w = w / w.mean().clamp_min(1e-8)
+        return w.clamp(min=0.0, max=self.max_weight)
 
     def risks(
         self,
@@ -235,6 +238,7 @@ class TimeWindowNNDFLoss(nn.Module):
         age_days: Tensor | None = None,
         in_train_view: Tensor | None = None,
         amount: Tensor | None = None,
+        current_epoch: int | None = None,
     ) -> Tensor:
         parts = self.risks(
             preds,
@@ -294,6 +298,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         use_calibrated_prior: bool = False,
         prior_blend: float = 0.5,
         max_prior_samples: int = 200_000,
+        warmup_epochs: int = 0,
     ) -> None:
         if tuple(unlabeled_statuses) != ("U",):
             raise ValueError(
@@ -350,6 +355,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         self.use_calibrated_prior = bool(use_calibrated_prior)
         self.prior_blend = float(prior_blend)
         self.max_prior_samples = int(max_prior_samples)
+        self.warmup_epochs = int(warmup_epochs)
         self._base_prior = float(prior)
         self._u_logits: list[Tensor] = []
         self._u_n = 0
@@ -391,6 +397,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         age_days: Tensor | None = None,
         in_train_view: Tensor | None = None,
         amount: Tensor | None = None,
+        current_epoch: int | None = None,
     ) -> Tensor:
         preds, _, pnu, view = prepare_inputs(
             preds,
@@ -605,6 +612,14 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
 
         self.last_risks = risks
 
+        # FIX(Spec): Warm-up 5 epochs đầu chỉ train Maturity-Masked BCE; epoch 6+ scale theo tỷ lệ mẫu 2 vùng
+        if current_epoch is not None and current_epoch <= self.warmup_epochs:
+            return bce
+        if current_epoch is not None:
+            n_total = view.sum().to(preds.dtype).clamp_min(1.0)
+            w_mature = keep_bce.sum().to(preds.dtype) / n_total
+            w_immature = n_u_kept / n_total
+            return w_mature * bce + self.lambda_pu * w_immature * pu
         return bce + self.lambda_pu * pu
 
 

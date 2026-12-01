@@ -30,7 +30,7 @@ import torch
 import torch.nn as nn
 
 from src.losses.calibration import (
-    MatureTemperatureTracker, SlidingWindowPrior, estimate_val_prior, get_validation_prior, sliding_window_prior, unlabeled_prior,
+    MatureTemperatureTracker, SlidingWindowPrior, estimate_mature_cohort_prior, estimate_val_prior, get_validation_prior, sliding_window_prior, unlabeled_prior,
     unlabeled_prior_raw, young_counts, adjusted_population_prior,
 )
 from src.losses.maturity_mask import MaturityMaskLoss
@@ -350,6 +350,20 @@ def build_training_loss(
         if cfg.prior is not None:
             prior = float(cfg.prior)
             source = "config"
+        elif prior_mode == "sliding_unlabeled":
+            # FIX(Spec): Ước lượng pi trên cohort đã chín hoàn toàn trong sliding-window + clamp, log pi_est vs pi_true
+            prior = estimate_mature_cohort_prior(
+                full.y_obs,
+                full.pnu,
+                age_all,
+                window,
+                in_train_view=full.in_train_view,
+                span_days=span_days,
+                n_windows=n_windows,
+                y_true=getattr(full, "y_true", None),
+            )
+            source = "mature_cohort_sliding"
+            info.update(prior_estimated=float(prior))
         elif val_ds is not None:
             # FIX: Dùng Validation Prior thay vì Sliding Unlabeled
             prior = get_validation_prior(val_ds, window)
@@ -430,6 +444,7 @@ def build_training_loss(
             calibrator=tracker,
             sliding_prior=sp,
             use_calibrated_prior=use_cal_prior,
+            warmup_epochs=cfg.nnpu_warmup_epochs,
             **v2,
             **params,
         ), info
@@ -457,6 +472,7 @@ def compute_batch_loss(
     batch: Any,
     label_cut: float,
     oracle: bool,
+    current_epoch: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Forward + loss on the seed rows of one batch."""
     labels = seed_labels(batch)
@@ -482,6 +498,9 @@ def compute_batch_loss(
         if "amount" not in labels:
             raise KeyError("This loss needs `amount` in the batches.")
         kwargs["amount"] = labels["amount"]
+
+    if isinstance(loss_fn, HybridTWnnDFLoss) and current_epoch is not None:
+        kwargs["current_epoch"] = current_epoch
 
     logits = model(batch)
     loss = loss_fn(logits, y, labels["pnu"], **kwargs)
@@ -583,7 +602,10 @@ class Trainer:
         nndf_batches = n_pu_valid_batches = 0
         negative_risk_batches = nnpu_ascent_batches = zero_pu_batches = 0
         in_nnpu_warmup = self._is_nndf and epoch <= cfg.nnpu_warmup_epochs
-        active_loss = self._warmup_bce_loss if in_nnpu_warmup else self.loss_fn
+        # FIX(Spec): Truyền current_epoch vào HybridTWnnDFLoss để warm-up bằng Maturity-Masked BCE
+        active_loss = self.loss_fn if isinstance(self.loss_fn, HybridTWnnDFLoss) else (
+            self._warmup_bce_loss if in_nnpu_warmup else self.loss_fn
+        )
 
         for step, batch in enumerate(self.train_ds):
             if cfg.max_train_batches is not None and step >= cfg.max_train_batches:
@@ -594,7 +616,9 @@ class Trainer:
                 g["lr"] = g.get("initial_lr", cfg.lr) * wf
             self.global_step += 1
 
-            loss, _ = compute_batch_loss(self.model, active_loss, batch, self.label_cut, cfg.oracle)
+            loss, _ = compute_batch_loss(
+                self.model, active_loss, batch, self.label_cut, cfg.oracle, current_epoch=epoch
+            )
             self.opt.zero_grad(set_to_none=True)
 
             use_pu_diag = self._is_nndf and not in_nnpu_warmup

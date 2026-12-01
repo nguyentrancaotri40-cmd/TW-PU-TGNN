@@ -3,6 +3,8 @@ seeds:
 - 42
 - 43
 - 44
+- 45
+- 46
 paths:
   data_dir: data
   processed_dir: data/processed
@@ -16,7 +18,7 @@ split:
   snap_to_day: true
 features:
   lp_features:
-    enabled: false
+    enabled: true
     maturity_window_days: null
     negative_rule: maturity_window
     log1p_counts: true
@@ -85,14 +87,14 @@ sampler:
   num_neighbors:
   - 15
   - 10
-  batch_size: 1024
+  batch_size: 256
   eval_batch_size: 2048
   temporal_strategy: uniform
   strict_time: false
   num_workers: 0
 model:
   backbone: sage
-  hidden_dim: 128
+  hidden_dim: 64
   num_layers: 2
   dropout: 0.2
   entity_embedding_dim: 32
@@ -103,9 +105,10 @@ model:
 train:
   lr: 0.001
   weight_decay: 1.0e-05
-  epochs: 30
-  patience: 5
+  epochs: 100
+  patience: 10
   warmup_epochs: 1
+  nnpu_warmup_epochs: 5  # FIX(Spec): 5 epochs đầu train Maturity-Masked BCE, epoch 6+ switch sang TW-nnDF
   min_delta: 0.0
   monitor: pr_auc
   grad_clip: 1.0

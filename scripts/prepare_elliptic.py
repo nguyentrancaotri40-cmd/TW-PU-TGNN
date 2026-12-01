@@ -141,6 +141,17 @@ def _sort_hetero_by_time(data: HeteroData, step_days: float = 1.0) -> HeteroData
             ei[1] = inv_order[ei[1]]
         out[et].edge_index = ei
 
+    # If Elliptic has only TXN->TXN edges and no entity node types, expose 'peer' entity nodes
+    # so ModularTemporalGNN and validate_phase_graph work without modifying model code.
+    if len(out.node_types) == 1 and (TXN, "to", TXN) in out.edge_types:
+        ei = out[(TXN, "to", TXN)].edge_index
+        n_txn = int(out[TXN].num_nodes)
+        out["peer"].num_nodes = n_txn
+        out["peer"].node_id = torch.arange(n_txn, dtype=torch.long)
+        out[(TXN, "uses_peer", "peer")].edge_index = ei.clone()
+        out[("peer", "rev_uses_peer", TXN)].edge_index = ei.flip(0)
+        del out[(TXN, "to", TXN)]
+
     out.feature_names = list(getattr(data, "feature_names", [f"f_{i}" for i in range(out[TXN].x.size(1))]))
     return out
 
