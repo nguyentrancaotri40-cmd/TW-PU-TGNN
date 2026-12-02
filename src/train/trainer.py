@@ -156,6 +156,7 @@ def build_training_loss(
     )
 
     in_u = (full.pnu == PNU_CODES["U"]) & full.in_train_view
+    in_u_known = in_u & ((full.y_true == 0) | (full.y_true == 1))
     age_all = compute_age_days(full.time, label_cut)
     amt_view = full.amount[full.in_train_view].float()
 
@@ -166,9 +167,9 @@ def build_training_loss(
         "n_P": int((full.pnu == PNU_CODES["P"]).sum()),
         "n_N": int((full.pnu == PNU_CODES["N"]).sum()),
         "n_U": int(in_u.sum()),
-        # Diagnostic only; y_true is never passed to a loss.
+        # Diagnostic only; y_true is never passed to a loss. Filter out -1 (unknown).
         "diag_true_fraud_rate_in_U": (
-            float(full.y_true[in_u].float().mean()) if bool(in_u.any()) else None
+            float(full.y_true[in_u_known].float().mean()) if bool(in_u_known.any()) else None
         ),
     }
 
@@ -188,12 +189,16 @@ def build_training_loss(
             raise ValueError(
                 "No train-view rows: cannot compute the amount quantile."
             )
+        if float(amt_view.min()) == float(amt_view.max()):
+            # Constant amount (e.g. Elliptic): disable amount_aware so U/-1 rows are not promoted to N.
+            return None, 0.0
 
         thr = float(torch.quantile(amt_view, q))
         mn = aw.get("amount_min_age_days")
         min_age = window / 2.0 if mn is None else float(mn)
 
         trusted = in_u & (full.amount >= thr) & (age_all >= min_age)
+        trusted_known = trusted & ((full.y_true == 0) | (full.y_true == 1))
 
         info.update(
             amount_aware=True,
@@ -201,10 +206,10 @@ def build_training_loss(
             amount_threshold=thr,
             amount_min_age_days=min_age,
             n_U_trusted=int(trusted.sum()),
-            # Diagnostic only; y_true is never passed to a loss.
+            # Diagnostic only; y_true is never passed to a loss. Filter out -1 (unknown).
             diag_true_fraud_rate_in_trusted_U=(
-                float(full.y_true[trusted].float().mean())
-                if bool(trusted.any())
+                float(full.y_true[trusted_known].float().mean())
+                if bool(trusted_known.any())
                 else None
             ),
         )
@@ -485,13 +490,15 @@ def compute_batch_loss(
             )
         # FIX: Đảm bảo Oracle dùng y_true
         y = labels["y_true"]
+        in_view = labels["in_train_view"] & (y >= 0)
     else:
         y = labels["y_obs"]
+        in_view = labels["in_train_view"]
 
     age = compute_age_days(labels["time"], label_cut)
     kwargs: dict[str, Any] = {
         "age_days": age,
-        "in_train_view": labels["in_train_view"],
+        "in_train_view": in_view,
     }
 
     if getattr(loss_fn, "needs_amount", False):
@@ -557,7 +564,7 @@ class Trainer:
         self.warmup_steps = cfg.warmup_epochs * self.steps_per_epoch
         self.global_step = 0
         self._is_nndf = isinstance(loss_fn, TimeWindowNNDFLoss)
-        self._warmup_bce_loss = NaiveBCELoss().to(self.device)
+        self._warmup_bce_loss = MaturityMaskLoss().to(self.device)
 
     # ---- diagnostics helper -------------------------------------------------- #
     def _has_valid_pu_batch(

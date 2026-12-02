@@ -435,17 +435,21 @@ def estimate_mature_cohort_prior(
     eps: float = PRIOR_EPS,
 ) -> float:
     """Estimate unlabeled prior ``pi`` from the fully matured cohort in the sliding window, clamped to [min_prior, max_prior]."""
+    view = _view_mask(y_obs.reshape(-1), in_train_view)
+    pnu = pnu_status.reshape(-1)
+    # Exclude mature U rows (e.g. Elliptic unknown = -1) from mature-cohort rate so pi_est is not diluted.
+    mature_labeled_view = view & ((age_days.reshape(-1) < window_days) | (pnu != PNU_U))
     sw = sliding_window_prior(
         y_obs,
         age_days,
         window_days,
-        in_train_view=in_train_view,
+        in_train_view=mature_labeled_view,
         span_days=span_days,
         n_windows=n_windows,
         eps=eps,
     )
-    pi_pop = adjusted_population_prior(y_obs, pnu_status, age_days, window_days, in_train_view, eps=eps)
-    n_p, n_u = young_counts(pnu_status, age_days, window_days, in_train_view)
+    pi_pop = adjusted_population_prior(y_obs, pnu_status, age_days, window_days, mature_labeled_view, eps=eps)
+    n_p, n_u = young_counts(pnu_status, age_days, window_days, view)
     if n_u > 0:
         # Blend mature sliding rate with population-adjusted unlabeled prior and clamp to safe bounds.
         raw_u = unlabeled_prior(pi_pop, n_p, n_u, eps=eps, min_prior=min_prior)
@@ -454,9 +458,9 @@ def estimate_mature_cohort_prior(
         pi_est = float(sw.prior)
     pi_clamped = float(min(max(pi_est, min_prior), max_prior))
     if y_true is not None:
-        view = _view_mask(y_obs.reshape(-1), in_train_view)
-        u_mask = view & (pnu_status.reshape(-1) == PNU_U)
-        pi_true = float(y_true.reshape(-1)[u_mask].float().mean()) if bool(u_mask.any()) else float("nan")
+        y_t = y_true.reshape(-1)
+        u_mask = view & (pnu == PNU_U) & ((y_t == 0) | (y_t == 1))
+        pi_true = float(y_t[u_mask].float().mean()) if bool(u_mask.any()) else float("nan")
         print(f"[Prior] pi_est={pi_clamped:.5f} (raw_sw={sw.prior:.5f}, pop={pi_pop:.5f}) vs pi_true={pi_true:.5f}")
     return _clip(pi_clamped, eps)
 

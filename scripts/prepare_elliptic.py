@@ -189,10 +189,15 @@ def _build_phase_graph(
     g[TXN].x = txn_all.x[keep_idx].clone()
     g[TXN].time = txn_all.time[keep_idx].clone()
     g[TXN].split = torch.from_numpy(split_all[keep_idx])
-    g[TXN].seed_mask = torch.from_numpy(split_all[keep_idx] == code)
+    y_phase = txn_all.y_true[keep_idx]
+    if code > 0:
+        # Val/Test: only seed labeled nodes (0 or 1); unknown (-1) nodes remain in graph as neighbor context.
+        g[TXN].seed_mask = torch.from_numpy(split_all[keep_idx] == code) & ((y_phase == 0) | (y_phase == 1))
+    else:
+        g[TXN].seed_mask = torch.from_numpy(split_all[keep_idx] == code)
     g[TXN].tid = txn_all.tid[keep_idx].clone()
     g[TXN].amount = txn_all.amount[keep_idx].clone()
-    g[TXN].y_true = txn_all.y_true[keep_idx].clone()
+    g[TXN].y_true = y_phase.clone()
 
     sub_df = df_pnu.iloc[keep_idx]
     g[TXN].y_obs = torch.from_numpy(sub_df[Y_OBS_COL].to_numpy(dtype=np.int64))

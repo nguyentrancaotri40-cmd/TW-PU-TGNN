@@ -645,7 +645,12 @@ def validate_phase_graph(data: HeteroData) -> None:
     expected = np.where(t >= data.t_val, 2, np.where(t >= data.t_train, 1, 0))
     if not np.array_equal(split, expected):
         errs.append("split codes disagree with the time boundaries")
-    if not np.array_equal(txn.seed_mask.numpy(), split == code):
+    expected_seed = (
+        (split == code) & (txn.y_true.numpy() >= 0)
+        if (code > 0 and (txn.y_true.numpy() < 0).any())
+        else (split == code)
+    )
+    if not np.array_equal(txn.seed_mask.numpy(), expected_seed):
         errs.append("seed_mask differs from the phase's own nodes")
 
     for store in data.edge_stores:

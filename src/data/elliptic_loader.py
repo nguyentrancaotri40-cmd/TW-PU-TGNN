@@ -11,7 +11,7 @@ from torch_geometric.datasets import EllipticBitcoinDataset
 
 # CẢNH BÁO: Elliptic gốc có temporal leakage trong aggregated features. Chỉ dùng 93 cột local features để đảm bảo causal.
 NUM_LOCAL_FEATURES = 93
-LABEL_MAP = {"1": 1, "2": 0, "unknown": 2}
+LABEL_MAP = {"1": 1, "2": 0, "unknown": -1}
 TXN = "transaction"
 EDGE_TYPE = (TXN, "to", TXN)
 
@@ -42,7 +42,7 @@ def load_elliptic_as_hetero(root: str | Path = "./data/Elliptic") -> HeteroData:
     x_local = feat_df.iloc[:, 2 : 2 + NUM_LOCAL_FEATURES].to_numpy(dtype=np.float32)
 
     cls_map = dict(zip(cls_df["txId"].astype(np.int64), cls_df["class"].astype(str)))
-    y = np.array([LABEL_MAP.get(cls_map.get(int(tid), "unknown"), 2) for tid in tx_ids], dtype=np.int64)
+    y = np.array([LABEL_MAP.get(cls_map.get(int(tid), "unknown"), -1) for tid in tx_ids], dtype=np.int64)
 
     id_to_idx = pd.Series(np.arange(len(tx_ids), dtype=np.int64), index=tx_ids)
     src = id_to_idx.reindex(edge_df["txId1"].to_numpy(dtype=np.int64)).to_numpy()

@@ -612,9 +612,12 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
 
         self.last_risks = risks
 
-        # FIX(Spec): Warm-up 5 epochs đầu chỉ train Maturity-Masked BCE; epoch 6+ scale theo tỷ lệ mẫu 2 vùng
+        # FIX(Spec): Warm-up 5 epochs đầu chỉ train Maturity-Masked BCE (chỉ P và N, không U/-1)
         if current_epoch is not None and current_epoch <= self.warmup_epochs:
-            return bce
+            keep_warmup = is_pos | is_observed_n
+            if bool(keep_warmup.any()):
+                return self._bce(preds[keep_warmup], is_pos[keep_warmup].to(preds.dtype))
+            return zero_loss(preds)
         if current_epoch is not None:
             n_total = view.sum().to(preds.dtype).clamp_min(1.0)
             w_mature = keep_bce.sum().to(preds.dtype) / n_total

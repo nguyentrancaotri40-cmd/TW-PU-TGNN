@@ -35,6 +35,12 @@ def _prepare(y_true: Any, scores: Any) -> tuple[np.ndarray, np.ndarray, int, int
     s = np.asarray(scores, dtype=np.float64).reshape(-1)
     if y.size == 0 or y.size != s.size:
         raise ValueError("y_true and scores must be non-empty and of equal length.")
+    valid = y != -1
+    if not valid.all():
+        y = y[valid]
+        s = s[valid]
+        if y.size == 0:
+            raise ValueError("y_true and scores must be non-empty after filtering unknown (-1).")
     if not np.isfinite(s).all():
         raise ValueError("scores contain NaN/inf.")
     if not np.isin(y, (0, 1)).all():
@@ -128,10 +134,14 @@ def operating_point(
     y_true: Any, scores: Any, amount: Any, threshold: float, *, review_cost: float = 0.0
 ) -> dict[str, float]:
     """Confusion counts, recall/FPR and EFL when every row with ``score >= threshold`` is flagged."""
-    y, s, n_pos, n_neg = _prepare(y_true, scores)
+    y_raw = np.asarray(y_true).reshape(-1)
     a = np.asarray(amount, dtype=np.float64).reshape(-1)
-    if a.size != y.size:
+    if a.size != y_raw.size:
         raise ValueError("amount must have the same length as y_true.")
+    valid = y_raw != -1
+    if not valid.all():
+        a = a[valid]
+    y, s, n_pos, n_neg = _prepare(y_true, scores)
     if not np.isfinite(a).all() or (a < 0).any():
         raise ValueError("amount must be finite and non-negative.")
     flagged = s >= threshold

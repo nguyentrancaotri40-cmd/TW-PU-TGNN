@@ -235,8 +235,8 @@ def assign_pnu_masks(
         window_s = maturity_window_days * SECONDS_PER_DAY
     mature = in_view & (t + window_s <= t_train)
 
-    # Status uses y_obs + time only (invariant I3), never the raw label.
-    status = np.where(y_obs == 1, "P", np.where(mature, "N", "U"))
+    # Status uses y_obs + time only (invariant I3); unknown (-1) nodes (e.g. Elliptic) stay U.
+    status = np.where(y == -1, "U", np.where(y_obs == 1, "P", np.where(mature, "N", "U")))
 
     out = df.copy()
     out[Y_OBS_COL] = y_obs
