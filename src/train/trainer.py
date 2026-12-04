@@ -18,6 +18,7 @@ Nothing here is a reproduction of a paper; see the open points in the round-6 no
 from __future__ import annotations
 
 import copy
+import json
 import math
 import time
 import gc
@@ -95,6 +96,8 @@ class TrainConfig:
             raise ValueError("need epochs >= 1 and 0 <= warmup_epochs < epochs.")
         if self.nnpu_warmup_epochs < 0:
             raise ValueError("nnpu_warmup_epochs must be >= 0.")
+        if self.oracle and self.patience < 10:
+            self.patience = 10
 
     @classmethod
     def from_cfg(cls, cfg: Mapping[str, Any], **overrides: Any) -> "TrainConfig":
@@ -289,7 +292,7 @@ def build_training_loss(
             prior_estimated=prior_auto,
         )
 
-        if prior_mode in ("sliding_window", "sliding_unlabeled") and val_ds is None:
+        if prior_mode in ("sliding_window", "sliding_unlabeled"):
             sw = sliding_window_prior(
                 full.y_obs,
                 age_all,
@@ -383,6 +386,8 @@ def build_training_loss(
             prior_mode=prior_mode,
             prior_source=source,
             variant=variant,
+            prior_pooled=float(info.get("prior_pooled", est)),
+            prior_unlabeled_raw=float(info.get("prior_unlabeled_raw", prior_auto)),
         )
 
         if bool(params.get("amount_weighted", False)):
@@ -786,9 +791,42 @@ class Trainer:
         thr = val["threshold_at_fpr"]
         val_op = M.operating_point(val_out["y_true"], val_out["scores"], val_out["amount"], thr,
                                    review_cost=cfg.review_cost)
+        prior_used_vals = [float(h["nndf_prior_used"]) for h in history if "nndf_prior_used" in h]
+        nndf_prior_used_mean = (sum(prior_used_vals) / len(prior_used_vals)) if prior_used_vals else None
+
+        oracle_diag: dict[str, Any] | None = None
+        if cfg.oracle:
+            self.log(
+                f"[Oracle] best_epoch={stopper.best_epoch} val_prauc={val['pr_auc']:.4f} "
+                f"epochs_run={len(history)} stopped_early={stopped_early}"
+            )
+            if stopped_early:
+                oracle_diag = {
+                    "seed": cfg.seed,
+                    "best_epoch": stopper.best_epoch,
+                    "epochs_run": len(history),
+                    "patience": cfg.patience,
+                    "monitor": cfg.monitor,
+                    "val_prauc": float(val["pr_auc"]),
+                    "stopped_early": True,
+                    "reason": (
+                        f"EarlyStopping triggered after {len(history)} epochs "
+                        f"(patience={cfg.patience}, best_epoch={stopper.best_epoch}, "
+                        f"val_prauc={val['pr_auc']:.4f})."
+                    ),
+                }
+                self.log(f"[OracleEarlyStopJSON] {json.dumps(oracle_diag)}")
+                if cfg.save_dir:
+                    out_p = Path(cfg.save_dir)
+                    out_p.mkdir(parents=True, exist_ok=True)
+                    (out_p / f"oracle_early_stop_s{cfg.seed}.json").write_text(
+                        json.dumps(oracle_diag, indent=2), encoding="utf-8"
+                    )
+
         return {
             "best_epoch": stopper.best_epoch, "epochs_run": len(history), "stopped_early": stopped_early,
             "history": history, "val": val, "val_op": val_op, "val_threshold": thr,
+            "nndf_prior_used_mean": nndf_prior_used_mean, "oracle_diag": oracle_diag,
             "train_seconds": time.perf_counter() - t0, "peak_vram_mb": peak_memory_mb(self.device),
         }
 
@@ -848,10 +886,15 @@ def run_one(
     gru_on = bool(model_cfg.get("use_temporal", True))
     label = "oracle" if oracle else tcfg.loss
     run_id = make_run_id(pdir.name, label, backbone, gru_on, lp_on, tcfg.seed)
+    log(f"[{run_id}] Architecture: GRU={gru_on}, LP={lp_on}")
     log(f"[{run_id}] in_dim={train_ds.model_in_dim} params={model.num_parameters():,} info={info}")
 
     trainer = Trainer(model, loss_fn, train_ds, val_ds, tcfg, log=log)
     fit = trainer.fit()
+    if fit.get("nndf_prior_used_mean") is not None:
+        info["nndf_prior_used_mean"] = fit["nndf_prior_used_mean"]
+    elif label == "tw_nndf" and info.get("prior") is not None:
+        info["nndf_prior_used_mean"] = float(info["prior"])
     trainer.train_ds = trainer.val_ds = None   # Trainer holds references: drop them or `del` frees nothing
     del dsets, train_ds, val_ds
     gc.collect()
@@ -868,6 +911,9 @@ def run_one(
         "test_recall_at_fpr": test["recall_at_fpr"],            # recall at validation-fitted threshold
         "test_recall_at_valthr": test["op_recall"], "test_fpr_at_valthr": test["op_fpr"],
         "test_efl": test["op_efl"], "test_efl_ratio": test["op_efl_ratio"],
+        "nndf_prior_pooled": info.get("prior_pooled"),
+        "nndf_prior_unlabeled_raw": info.get("prior_unlabeled_raw"),
+        "nndf_prior_used_mean": info.get("nndf_prior_used_mean"),
         "train_seconds": fit["train_seconds"],
         "peak_vram_alloc_mb": None if fit["peak_vram_mb"] is None else fit["peak_vram_mb"]["allocated"],
     }

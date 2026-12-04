@@ -1,0 +1,19 @@
+\begin{table}[t]
+\centering
+\caption{Test results, delay\_low. Mean $\pm$ 95\% CI half-width (Student-$t$ over seeds). $^{\dagger}$: seed-mean outside the 95\% CI of A0 on the favourable side (PR-AUC, EFL ratio). Bold: best non-oracle mean. Pre-registration status: unfrozen (exploratory).}
+\label{tab:main_delay_low}
+\begin{tabular}{lcccc}
+\toprule
+Method & PR-AUC $\uparrow$ & ROC-AUC $\uparrow$ & Recall@FPR=1\% $\uparrow$ & EFL ratio $\downarrow$ \\
+\midrule
+A0 Naive BCE + LP feat. [gat] & 0.416 $\pm$ 0.018 & \textbf{0.855 $\pm$ 0.019} & \textbf{0.402 $\pm$ 0.011} & \textbf{0.674 $\pm$ 0.028} \\
+Maturity Masking + LP feat. [gat] & 0.395 $\pm$ 0.019 & 0.841 $\pm$ 0.006 & 0.303 $\pm$ 0.022 & 0.784 $\pm$ 0.027 \\
+Delay-IPW + LP feat. [gat] & 0.416 $\pm$ 0.014 & 0.850 $\pm$ 0.008 & 0.397 $\pm$ 0.017 & 0.684 $\pm$ 0.012 \\
+TW-nnDF + LP feat. [gat] & 0.399 $\pm$ 0.015 & 0.844 $\pm$ 0.009 & 0.363 $\pm$ 0.013 & 0.710 $\pm$ 0.012 \\
+A0 Naive BCE + LP feat. & \textbf{0.417 $\pm$ 0.022} & 0.843 $\pm$ 0.017 & 0.395 $\pm$ 0.024 & 0.681 $\pm$ 0.009 \\
+Maturity Masking + LP feat. & 0.388 $\pm$ 0.012 & 0.839 $\pm$ 0.012 & 0.298 $\pm$ 0.018 & 0.782 $\pm$ 0.032 \\
+Delay-IPW + LP feat. & 0.415 $\pm$ 0.011 & 0.839 $\pm$ 0.009 & 0.391 $\pm$ 0.014 & 0.681 $\pm$ 0.015 \\
+TW-nnDF + LP feat. & 0.381 $\pm$ 0.044 & 0.832 $\pm$ 0.012 & 0.365 $\pm$ 0.026 & 0.716 $\pm$ 0.023 \\
+\bottomrule
+\end{tabular}
+\end{table}

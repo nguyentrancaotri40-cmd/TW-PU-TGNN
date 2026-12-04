@@ -19,7 +19,7 @@ def test_master_spec_configs_and_fairness():
     bench = yaml.safe_load((REPO_ROOT / "configs" / "benchmark.yaml").read_text(encoding="utf-8"))["benchmark"]
 
     assert base["seeds"] == [42, 43, 44, 45, 46]
-    assert base["sampler"]["batch_size"] == 256
+    assert base["sampler"]["batch_size"] == 1024
     assert base["sampler"]["strict_time"] is False
     assert base["features"]["lp_features"]["enabled"] is True
 

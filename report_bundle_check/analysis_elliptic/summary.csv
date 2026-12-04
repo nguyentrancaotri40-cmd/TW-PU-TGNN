@@ -1,0 +1,61 @@
+delay,method,loss,variant,backbone,use_temporal,lp,metric,n,mean,ci_low,ci_high,half,verdict
+delay_high,naive_bce + LP feat. [gat],naive_bce,,gat,True,True,test_pr_auc,5,0.5583803290896364,0.4813190655996827,0.6354415925795902,0.07706126348995379,
+delay_high,naive_bce + LP feat. [gat],naive_bce,,gat,True,True,test_recall_at_fpr,5,0.5229007633587786,0.5090860260482117,0.5367155006693454,0.013814737310566816,
+delay_high,naive_bce + LP feat. [gat],naive_bce,,gat,True,True,test_roc_auc,5,0.8507725685257699,0.8289476238731127,0.872597513178427,0.021824944652657163,
+delay_high,maturity_mask + LP feat. [gat],maturity_mask,,gat,True,True,test_pr_auc,5,0.4171418166860682,0.3172810525379298,0.5170025808342066,0.09986076414813838,worse
+delay_high,maturity_mask + LP feat. [gat],maturity_mask,,gat,True,True,test_recall_at_fpr,5,0.5286259541984732,0.5145097689457021,0.5427421394512444,0.01411618525277114,within_CI
+delay_high,maturity_mask + LP feat. [gat],maturity_mask,,gat,True,True,test_roc_auc,5,0.7930076004650115,0.7811849184312861,0.8048302824987369,0.011822682033725385,
+delay_high,delay_ipw + LP feat. [gat],delay_ipw,,gat,True,True,test_pr_auc,5,0.4846498068326571,0.4235038361477903,0.545795777517524,0.061145970684866824,within_CI
+delay_high,delay_ipw + LP feat. [gat],delay_ipw,,gat,True,True,test_recall_at_fpr,5,0.5152671755725191,0.5079647863862973,0.522569564758741,0.007302389186221836,within_CI
+delay_high,delay_ipw + LP feat. [gat],delay_ipw,,gat,True,True,test_roc_auc,5,0.8428083992893954,0.8236481035286594,0.8619686950501315,0.01916029576073608,
+delay_high,tw_nndf + LP feat. [gat],tw_nndf,,gat,True,True,test_pr_auc,5,0.444650804242395,0.3071023585923489,0.5821992498924411,0.1375484456500461,worse
+delay_high,tw_nndf + LP feat. [gat],tw_nndf,,gat,True,True,test_recall_at_fpr,5,0.5290076335877862,0.5166513569006942,0.5413639102748783,0.01235627668709205,within_CI
+delay_high,tw_nndf + LP feat. [gat],tw_nndf,,gat,True,True,test_roc_auc,5,0.794280181512806,0.7874768551275917,0.8010835078980203,0.006803326385214303,
+delay_high,oracle + LP feat. [gat],oracle,,gat,True,True,test_pr_auc,5,0.5863502209803745,0.5651239832690611,0.6075764586916879,0.021226237711313378,
+delay_high,oracle + LP feat. [gat],oracle,,gat,True,True,test_recall_at_fpr,5,0.5381679389312977,0.5248707925553897,0.5514650853072056,0.013297146375907953,
+delay_high,oracle + LP feat. [gat],oracle,,gat,True,True,test_roc_auc,5,0.8387599681375063,0.8301424134939503,0.8473775227810623,0.008617554643555958,
+delay_high,naive_bce + LP feat.,naive_bce,,sage,True,True,test_pr_auc,5,0.6063784300740075,0.5965873705101699,0.6161694896378451,0.009791059563837634,
+delay_high,naive_bce + LP feat.,naive_bce,,sage,True,True,test_recall_at_fpr,5,0.5270992366412214,0.5216966113855979,0.5325018618968449,0.005402625255623517,
+delay_high,naive_bce + LP feat.,naive_bce,,sage,True,True,test_roc_auc,5,0.8533990227973556,0.8296742802110427,0.8771237653836684,0.023724742586312852,
+delay_high,maturity_mask + LP feat.,maturity_mask,,sage,True,True,test_pr_auc,5,0.5505016843146378,0.500974240907905,0.6000291277213705,0.04952744340673276,worse
+delay_high,maturity_mask + LP feat.,maturity_mask,,sage,True,True,test_recall_at_fpr,5,0.5374045801526718,0.5209390113497153,0.5538701489556282,0.016465568802956465,improves
+delay_high,maturity_mask + LP feat.,maturity_mask,,sage,True,True,test_roc_auc,5,0.7864107151368657,0.7767137577842086,0.7961076724895227,0.009696957352657076,
+delay_high,delay_ipw + LP feat.,delay_ipw,,sage,True,True,test_pr_auc,5,0.546126041995535,0.4940309244765517,0.5982211595145184,0.052095117518983325,worse
+delay_high,delay_ipw + LP feat.,delay_ipw,,sage,True,True,test_recall_at_fpr,5,0.5290076335877862,0.5224333484654063,0.5355819187101661,0.006574285122379897,within_CI
+delay_high,delay_ipw + LP feat.,delay_ipw,,sage,True,True,test_roc_auc,5,0.8559290574793245,0.8433664536836397,0.8684916612750092,0.012562603795684746,
+delay_high,tw_nndf + LP feat.,tw_nndf,,sage,True,True,test_pr_auc,5,0.5109803424406876,0.39564430014511287,0.6263163847362623,0.1153360422955747,worse
+delay_high,tw_nndf + LP feat.,tw_nndf,,sage,True,True,test_recall_at_fpr,5,0.5416030534351146,0.5272502675942047,0.5559558392760245,0.014352785840909932,improves
+delay_high,tw_nndf + LP feat.,tw_nndf,,sage,True,True,test_roc_auc,5,0.7823475403108209,0.7711858273583241,0.7935092532633177,0.011161712952496794,
+delay_high,oracle + LP feat.,oracle,,sage,True,True,test_pr_auc,5,0.5882313007517804,0.5626354050837908,0.61382719641977,0.025595895667989588,
+delay_high,oracle + LP feat.,oracle,,sage,True,True,test_recall_at_fpr,5,0.5469465648854961,0.5342320610687022,0.5596610687022899,0.012714503816793843,
+delay_high,oracle + LP feat.,oracle,,sage,True,True,test_roc_auc,5,0.8444462195199783,0.8312296071792272,0.8576628318607294,0.01321661234075111,
+delay_low,naive_bce + LP feat. [gat],naive_bce,,gat,True,True,test_pr_auc,5,0.5902498192216005,0.5171403307141531,0.6633593077290478,0.07310948850744736,
+delay_low,naive_bce + LP feat. [gat],naive_bce,,gat,True,True,test_recall_at_fpr,5,0.5347328244274809,0.5124194639024047,0.5570461849525572,0.022313360525076265,
+delay_low,naive_bce + LP feat. [gat],naive_bce,,gat,True,True,test_roc_auc,5,0.8626121832028755,0.8496523946344898,0.8755719717712611,0.012959788568385644,
+delay_low,maturity_mask + LP feat. [gat],maturity_mask,,gat,True,True,test_pr_auc,5,0.5329980877035142,0.485896471442283,0.5800997039647454,0.047101616261231216,within_CI
+delay_low,maturity_mask + LP feat. [gat],maturity_mask,,gat,True,True,test_recall_at_fpr,5,0.5248091603053435,0.516104134620414,0.533514185990273,0.00870502568492948,within_CI
+delay_low,maturity_mask + LP feat. [gat],maturity_mask,,gat,True,True,test_roc_auc,5,0.8294997087619433,0.8216985303799261,0.8373008871439606,0.007801178382017215,
+delay_low,delay_ipw + LP feat. [gat],delay_ipw,,gat,True,True,test_pr_auc,5,0.6043558732454029,0.5865926235783221,0.6221191229124836,0.01776324966708076,within_CI
+delay_low,delay_ipw + LP feat. [gat],delay_ipw,,gat,True,True,test_recall_at_fpr,5,0.5362595419847329,0.5262078441397396,0.5463112398297262,0.010051697844993268,within_CI
+delay_low,delay_ipw + LP feat. [gat],delay_ipw,,gat,True,True,test_roc_auc,5,0.8680222229582839,0.8603363121766794,0.8757081337398884,0.007685910781604521,
+delay_low,tw_nndf + LP feat. [gat],tw_nndf,,gat,True,True,test_pr_auc,5,0.5971160698786739,0.5704352730023761,0.6237968667549718,0.026680796876297874,within_CI
+delay_low,tw_nndf + LP feat. [gat],tw_nndf,,gat,True,True,test_recall_at_fpr,5,0.5557251908396946,0.5503225655840711,0.5611278160953181,0.005402625255623517,within_CI
+delay_low,tw_nndf + LP feat. [gat],tw_nndf,,gat,True,True,test_roc_auc,5,0.832173807317548,0.8218568663908203,0.8424907482442756,0.010316940926727636,
+delay_low,oracle + LP feat. [gat],oracle,,gat,True,True,test_pr_auc,5,0.5958438808048216,0.5732112101742312,0.6184765514354121,0.02263267063059049,
+delay_low,oracle + LP feat. [gat],oracle,,gat,True,True,test_recall_at_fpr,5,0.5419847328244275,0.5359444141601618,0.5480250514886932,0.006040318664265687,
+delay_low,oracle + LP feat. [gat],oracle,,gat,True,True,test_roc_auc,5,0.8413759402626717,0.8338101507908088,0.8489417297345346,0.007565789471862927,
+delay_low,naive_bce + LP feat.,naive_bce,,sage,True,True,test_pr_auc,5,0.6248394031292466,0.6223081939898287,0.6273706122686644,0.002531209139417845,
+delay_low,naive_bce + LP feat.,naive_bce,,sage,True,True,test_recall_at_fpr,5,0.5396946564885496,0.5287860040948932,0.5506033088822061,0.01090865239365646,
+delay_low,naive_bce + LP feat.,naive_bce,,sage,True,True,test_roc_auc,5,0.8701313358415084,0.8586209520982098,0.881641719584807,0.011510383743298602,
+delay_low,maturity_mask + LP feat.,maturity_mask,,sage,True,True,test_pr_auc,5,0.5715001985038818,0.5367003344856075,0.6063000625221561,0.034799864018274285,worse
+delay_low,maturity_mask + LP feat.,maturity_mask,,sage,True,True,test_recall_at_fpr,5,0.5389312977099238,0.5340184036367375,0.54384419178311,0.004912894073186291,within_CI
+delay_low,maturity_mask + LP feat.,maturity_mask,,sage,True,True,test_roc_auc,5,0.8330494603815259,0.8297037270278383,0.8363951937352135,0.0033457333536875966,
+delay_low,delay_ipw + LP feat.,delay_ipw,,sage,True,True,test_pr_auc,5,0.5831614822184414,0.5328472142735245,0.6334757501633583,0.05031426794491689,worse
+delay_low,delay_ipw + LP feat.,delay_ipw,,sage,True,True,test_recall_at_fpr,5,0.5343511450381679,0.5274437763828845,0.5412585136934513,0.006907368655283408,within_CI
+delay_low,delay_ipw + LP feat.,delay_ipw,,sage,True,True,test_roc_auc,5,0.8577807013787961,0.843631546947435,0.8719298558101573,0.01414915443136111,
+delay_low,tw_nndf + LP feat.,tw_nndf,,sage,True,True,test_pr_auc,5,0.6066767481823311,0.6002328298808207,0.6131206664838414,0.006443918301510365,worse
+delay_low,tw_nndf + LP feat.,tw_nndf,,sage,True,True,test_recall_at_fpr,5,0.5442748091603054,0.5361708712768701,0.5523787470437406,0.00810393788343522,within_CI
+delay_low,tw_nndf + LP feat.,tw_nndf,,sage,True,True,test_roc_auc,5,0.8275127058156322,0.8178637716016572,0.8371616400296071,0.009648934213974947,
+delay_low,oracle + LP feat.,oracle,,sage,True,True,test_pr_auc,5,0.583977529716921,0.5627769509829963,0.6051781084508456,0.02120057873392467,
+delay_low,oracle + LP feat.,oracle,,sage,True,True,test_recall_at_fpr,5,0.5412213740458014,0.5190848058067958,0.563357942284807,0.02213656823900556,
+delay_low,oracle + LP feat.,oracle,,sage,True,True,test_roc_auc,5,0.8461781165097643,0.8324423717418316,0.859913861277697,0.013735744767932712,

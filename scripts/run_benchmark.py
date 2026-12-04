@@ -276,21 +276,30 @@ def finalize_row(spec: RunSpec, res: Mapping[str, Any], *, wall: float, cfg_hash
                nndf_prior_pooled=info.get("prior_pooled"),
                nndf_prior_unlabeled_raw=info.get("prior_unlabeled_raw"),
                diag_true_fraud_rate_in_U=info.get("diag_true_fraud_rate_in_U"))
-    if hist and "nndf_clamped_rate" in hist[0]:
+    if spec.loss == "tw_nndf" and not spec.oracle:
+        if row["nndf_prior_pooled"] is None and row["nndf_prior"] is not None:
+            row["nndf_prior_pooled"] = float(row["nndf_prior"])
+        if row["nndf_prior_unlabeled_raw"] is None and row["nndf_prior_estimated"] is not None:
+            row["nndf_prior_unlabeled_raw"] = float(row["nndf_prior_estimated"])
+
+    nndf_hist = [x for x in hist if "nndf_clamped_rate" in x]
+    if nndf_hist:
         h = _best_history_row(hist, int(row["best_epoch"]))
+        if "nndf_clamped_rate" not in h:
+            h = nndf_hist[-1]
         row["nndf_clamped_best"] = h.get("nndf_clamped_rate")
         row["nndf_neg_risk_raw_best"] = h.get("nndf_neg_risk_raw")
         row["nndf_pos_risk_best"] = h.get("nndf_pos_risk")
-        row["nndf_clamped_mean"] = sum(float(x["nndf_clamped_rate"]) for x in hist) / len(hist)
+        row["nndf_clamped_mean"] = sum(float(x["nndf_clamped_rate"]) for x in nndf_hist) / len(nndf_hist)
         row["n_empty_batches_total"] = sum(float(x.get("n_empty_batches", 0.0)) for x in hist)
         row["nndf_prior_used_mean"] = (
-            sum(float(x.get("nndf_prior_used", 0.0)) for x in hist) / len(hist)
+            sum(float(x.get("nndf_prior_used", 0.0)) for x in nndf_hist) / len(nndf_hist)
         )
         row["nndf_u_kept_frac_mean"] = (
-            sum(float(x.get("nndf_u_kept_frac", 0.0)) for x in hist) / len(hist)
+            sum(float(x.get("nndf_u_kept_frac", 0.0)) for x in nndf_hist) / len(nndf_hist)
         )
         row["nndf_pu_loss_mean"] = (
-            sum(float(x.get("nndf_pu_loss", 0.0)) for x in hist) / len(hist)
+            sum(float(x.get("nndf_pu_loss", 0.0)) for x in nndf_hist) / len(nndf_hist)
         )
 
         for key in ("nndf_negative_risk_rate", "nndf_ascent_rate", "nndf_zero_pu_rate"):
@@ -301,6 +310,8 @@ def finalize_row(spec: RunSpec, res: Mapping[str, Any], *, wall: float, cfg_hash
         row["calib_T_best"] = h.get("calib_T")
         row["calib_T_raw_best"] = h.get("calib_T_raw")
         row["calib_T_floor_hits"] = hist[-1].get("calib_floor_hits")
+    elif spec.loss == "tw_nndf" and not spec.oracle:
+        row["nndf_prior_used_mean"] = info.get("nndf_prior_used_mean", info.get("prior"))
 
     return row
 
@@ -397,6 +408,22 @@ def summarize_plan(plan: Sequence[RunSpec]) -> str:
             f"seeds: {sorted({s.seed for s in plan})}")
 
 
+def summarize_completion(plan: Sequence[RunSpec], results_path: Path) -> str:
+    """Check how many runs in ``plan`` have status == 'ok' in ``results_path``."""
+    rows = read_rows(results_path)
+    ok_ids = {r["run_id"] for r in rows if r.get("status") == "ok"}
+    missing = [s for s in plan if s.run_id not in ok_ids]
+    done = len(plan) - len(missing)
+    if not missing:
+        return f"[benchmark] COMPLETENESS: 100% ({done}/{len(plan)} runs ok)"
+    by_dm: dict[tuple[str, str], int] = {}
+    for s in missing:
+        key = (s.delay, s.label)
+        by_dm[key] = by_dm.get(key, 0) + 1
+    detail = ", ".join(f"{d}/{m}: {n}" for (d, m), n in sorted(by_dm.items()))
+    return f"[benchmark] COMPLETENESS: {done}/{len(plan)} ok ({len(missing)} missing) | missing by (delay, method): {detail}"
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Run the DelayGraphBench matrix with auto-resume.")
     p.add_argument("--config", default=str(REPO_ROOT / "configs" / "base.yaml"))
@@ -413,6 +440,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--max_hours", type=float, default=None)
     p.add_argument("--assume_run_minutes", type=float, default=None, help="duration guess for the first run of a session")
     p.add_argument("--only_group", nargs="*", default=None)
+    p.add_argument("--only_methods", nargs="*", default=None,
+                   help="filter plan to specific methods (e.g. tw_nndf oracle naive_bce maturity_mask delay_ipw)")
     p.add_argument("--seeds", type=int, nargs="*", default=None, help="override benchmark.seeds (smoke tests)")
     p.add_argument("--delays", nargs="*", default=None, help="override benchmark.delays (smoke tests)")
     p.add_argument("--limit", type=int, default=None)
@@ -444,9 +473,14 @@ def main(argv: Sequence[str] | None = None, run_fn: Callable[..., dict[str, Any]
         bench["seeds"] = args.seeds
     if args.delays:
         bench["delays"] = args.delays
+    elif args.dataset == "elliptic":
+        bench["delays"] = list(bench.get("elliptic_delays", ["delay_low", "delay_high"]))
     plan = build_plan(bench)
     if args.only_group:
         plan = [s for s in plan if s.group in args.only_group]
+    if args.only_methods:
+        allowed_m = set(args.only_methods)
+        plan = [s for s in plan if s.label in allowed_m or (s.oracle and "oracle" in allowed_m) or (not s.oracle and s.loss in allowed_m)]
     if args.prior is not None:
         plan = apply_prior_override(plan, args.prior)
         if not plan:
@@ -481,6 +515,9 @@ def main(argv: Sequence[str] | None = None, run_fn: Callable[..., dict[str, Any]
     print(f"[benchmark] dataset={args.dataset} processed_root={root}")
     print(f"[benchmark] pre-registration status: {PREREG_STATUS.upper()} (the run matrix is not frozen)")
     print(f"[benchmark] {summarize_plan(plan)}")
+    n_seeds_plan = len({s.seed for s in plan})
+    if n_seeds_plan < 5:
+        print(f"[benchmark] WARNING: only {n_seeds_plan} seed(s) in plan (< 5); 95% CI requires 5 seeds [42..46].")
     missing_dirs = sorted({s.delay for s in plan if not (root / s.delay / "meta.json").exists()})
     missing_lam = sorted({s.delay for s in plan if s.loss == "delay_ipw" and not s.oracle
                           and (bench.get("lam_by_delay") or {}).get(s.delay) is None})
@@ -514,6 +551,7 @@ def main(argv: Sequence[str] | None = None, run_fn: Callable[..., dict[str, Any]
                   allow_config_change=args.allow_config_change, max_train_batches=max_batches)
     print(f"[benchmark] finished: ok={out['n_ok']} failed={out['n_failed']} remaining={out['n_remaining']} "
           f"skipped_failed={out['n_skipped_failed']} budget_stop={out['stopped_for_budget']} -> {results}")
+    print(summarize_completion(plan, results))
     return 1 if out["n_failed"] else 0
 
 

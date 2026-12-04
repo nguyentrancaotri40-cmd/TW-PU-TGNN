@@ -49,7 +49,7 @@ class Cell(NamedTuple):
 METRICS: dict[str, tuple[str, bool]] = {   # column -> (header, higher_is_better)
     "test_pr_auc": ("PR-AUC", True),
     "test_roc_auc": ("ROC-AUC", True),
-    "test_recall_at_fpr": ("Recall@validation threshold", True),
+    "test_recall_at_fpr": ("Recall@FPR=1%", True),
     "test_efl_ratio": ("EFL ratio", False),
 }
 PRIMARY = ("test_pr_auc", "test_efl_ratio")
@@ -141,16 +141,30 @@ def collect_values(parsed: Sequence[Mapping[str, Any]]) -> dict[Cell, dict[str, 
 # Statistics
 # --------------------------------------------------------------------------- #
 def _kind(c: Cell) -> str:
-    return "oracle" if c.loss == "oracle" else "a0" if (c.loss == "naive_bce" and not c.lp) else "method"
+    return "oracle" if c.loss == "oracle" else "a0" if c.loss == "naive_bce" else "method"
 
 
-def _a0(c: Cell) -> Cell:
-    # All method variants compare against the same non-variant A0 baseline.
-    return Cell(c.delay, "naive_bce", c.backbone, c.use_temporal, False, None)
+def _a0(c: Cell, values: Mapping[Cell, Any] | None = None) -> Cell:
+    # Match c.lp first, then fall back to any naive_bce baseline for the same (delay, backbone, use_temporal).
+    cand = Cell(c.delay, "naive_bce", c.backbone, c.use_temporal, c.lp, None)
+    if values is None or cand in values:
+        return cand
+    for lp_flag in (False, True):
+        alt = Cell(c.delay, "naive_bce", c.backbone, c.use_temporal, lp_flag, None)
+        if alt in values:
+            return alt
+    return cand
 
 
-def _oracle(c: Cell) -> Cell:
-    return Cell(c.delay, "oracle", c.backbone, c.use_temporal, False, None)
+def _oracle(c: Cell, values: Mapping[Cell, Any] | None = None) -> Cell:
+    cand = Cell(c.delay, "oracle", c.backbone, c.use_temporal, False, None)
+    if values is None or cand in values:
+        return cand
+    for lp_flag in (c.lp, True):
+        alt = Cell(c.delay, "oracle", c.backbone, c.use_temporal, lp_flag, None)
+        if alt in values:
+            return alt
+    return cand
 
 
 def _sort_key(c: Cell) -> tuple:
@@ -176,14 +190,17 @@ def summarise(values: Mapping[Cell, Mapping[str, Sequence[float]]]) -> dict[tupl
     return out
 
 
-def compare_to_naive(values: Mapping[Cell, Mapping[str, Sequence[float]]]) -> dict[tuple[Cell, str], dict[str, Any]]:
+def compare_to_naive(
+    values: Mapping[Cell, Mapping[str, Sequence[float]]],
+    primary: Sequence[str] = PRIMARY,
+) -> dict[tuple[Cell, str], dict[str, Any]]:
     """Verdict of every method cell against the 95% CI of its A0 (same delay / backbone / temporal flag)."""
     out: dict[tuple[Cell, str], dict[str, Any]] = {}
     for cell, d in values.items():
         if _kind(cell) != "method":
             continue
-        a0 = values.get(_a0(cell))
-        for m in PRIMARY:
+        a0 = values.get(_a0(cell, values))
+        for m in primary:
             higher = METRICS[m][1]
             v = d.get(m, [])
             if not v:
@@ -199,13 +216,16 @@ def compare_to_naive(values: Mapping[Cell, Mapping[str, Sequence[float]]]) -> di
     return out
 
 
-def recovery_table(values: Mapping[Cell, Mapping[str, Sequence[float]]]) -> list[dict[str, Any]]:
+def recovery_table(
+    values: Mapping[Cell, Mapping[str, Sequence[float]]],
+    primary: Sequence[str] = PRIMARY,
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for cell in sorted(values, key=_sort_key):
         if _kind(cell) != "method":
             continue
-        a0, orc = values.get(_a0(cell)), values.get(_oracle(cell))
-        for m in PRIMARY:
+        a0, orc = values.get(_a0(cell, values)), values.get(_oracle(cell, values))
+        for m in primary:
             higher = METRICS[m][1]
             rec: dict[str, Any] = {"delay": cell.delay, "loss": cell.loss, "variant": cell.variant,
                                    "backbone": cell.backbone, "use_temporal": cell.use_temporal, "lp": cell.lp,
@@ -281,21 +301,24 @@ def _fmt(s: Mapping[str, float]) -> str:
 
 
 def main_table_tex(delay: str, summ: Mapping[tuple[Cell, str], Mapping[str, float]],
-                   comp: Mapping[tuple[Cell, str], Mapping[str, Any]], prereg: str) -> str:
+                   comp: Mapping[tuple[Cell, str], Mapping[str, Any]], prereg: str,
+                   metrics_used: Sequence[str] | None = None,
+                   primary_used: Sequence[str] = PRIMARY) -> str:
     cells = sorted({c for (c, _m) in summ if c.delay == delay}, key=_sort_key)
     mark = _mixed_temporal(cells)
-    metrics = list(METRICS)
+    metrics = list(metrics_used) if metrics_used is not None else list(METRICS)
     best: dict[str, Cell] = {}
     for m in metrics:
         cand = [(summ[(c, m)]["mean"], c) for c in cells
                 if c.loss != "oracle" and (c, m) in summ and math.isfinite(summ[(c, m)]["mean"])]
         if cand:
             best[m] = (max if METRICS[m][1] else min)(cand, key=lambda t: t[0])[1]
-    head = " & ".join(["Method"] + [METRICS[m][0] + (r" $\uparrow$" if METRICS[m][1] else r" $\downarrow$") for m in metrics])
+    head = " & ".join(["Method"] + [_esc(METRICS[m][0]) + (r" $\uparrow$" if METRICS[m][1] else r" $\downarrow$") for m in metrics])
+    prim_labels = ", ".join(_esc(METRICS[m][0]) for m in primary_used)
     lines = [
         r"\begin{table}[t]", r"\centering",
         r"\caption{Test results, " + _esc(delay) + r". Mean $\pm$ 95\% CI half-width (Student-$t$ over seeds). "
-        r"$^{\dagger}$: seed-mean outside the 95\% CI of A0 on the favourable side (PR-AUC, EFL ratio). "
+        r"$^{\dagger}$: seed-mean outside the 95\% CI of A0 on the favourable side (" + prim_labels + r"). "
         r"Bold: best non-oracle mean. Pre-registration status: " + _esc(prereg) + r".}",
         r"\label{tab:main_" + delay + "}",
         r"\begin{tabular}{l" + "c" * len(metrics) + "}", r"\toprule", head + r" \\", r"\midrule",
@@ -312,7 +335,7 @@ def main_table_tex(delay: str, summ: Mapping[tuple[Cell, str], Mapping[str, floa
                 cols.append("--")
                 continue
             txt = _fmt(s)
-            if m in PRIMARY and comp.get((c, m), {}).get("verdict") == "improves":
+            if m in primary_used and comp.get((c, m), {}).get("verdict") == "improves":
                 txt += r"$^{\dagger}$"
             if best.get(m) == c:
                 txt = r"\textbf{" + txt + "}"
@@ -322,7 +345,8 @@ def main_table_tex(delay: str, summ: Mapping[tuple[Cell, str], Mapping[str, floa
     return "\n".join(lines) + "\n"
 
 
-def recovery_table_tex(rec: Sequence[Mapping[str, Any]], prereg: str) -> str:
+def recovery_table_tex(rec: Sequence[Mapping[str, Any]], prereg: str,
+                       primary_used: Sequence[str] = PRIMARY) -> str:
     keyed: dict[tuple, dict[str, Mapping[str, Any]]] = {}
     for r in rec:
         keyed.setdefault(
@@ -333,20 +357,21 @@ def recovery_table_tex(rec: Sequence[Mapping[str, Any]], prereg: str) -> str:
     def cell_txt(r: Mapping[str, Any] | None) -> str:
         return "--" if r is None else (f"{r['value']:.2f}" if r["reported"] else "n/r")
 
+    p_headers = [f"RR {_esc(METRICS[m][0])}" for m in primary_used]
     lines = [
         r"\begin{table}[t]", r"\centering",
         r"\caption{Recovery Ratio $=(S_{\mathrm{method}}-S_{\mathrm{A0}})/(S_{\mathrm{oracle}}-S_{\mathrm{A0}})$, "
-        r"sign-flipped for EFL. n/r: the oracle--A0 gap lies inside the 95\% CI of A0, ratio not reported. "
+        r"sign-flipped for lower-is-better metrics. n/r: the oracle--A0 gap lies inside the 95\% CI of A0, ratio not reported. "
         r"Values are not clipped (can be $<0$ or $>1$). Pre-registration status: " + _esc(prereg) + r".}",
-        r"\label{tab:recovery}", r"\begin{tabular}{llcc}", r"\toprule",
-        r"Delay & Method & RR PR-AUC & RR EFL \\", r"\midrule",
+        r"\label{tab:recovery}", r"\begin{tabular}{ll" + "c" * len(primary_used) + "}", r"\toprule",
+        "Delay & Method & " + " & ".join(p_headers) + r" \\", r"\midrule",
     ]
     for (delay, loss, bb, tmp, lp, variant), d in sorted(
         keyed.items(), key=lambda kv: _sort_key(Cell(*kv[0]))
     ):
         c = Cell(delay, loss, bb, tmp, lp, variant)
-        lines.append(f"{_esc(delay)} & {method_label(c, mark_no_temporal=mark)} & "
-                     f"{cell_txt(d.get('test_pr_auc'))} & {cell_txt(d.get('test_efl_ratio'))} \\\\")
+        vals = " & ".join(cell_txt(d.get(m)) for m in primary_used)
+        lines.append(f"{_esc(delay)} & {method_label(c, mark_no_temporal=mark)} & {vals} \\\\")
     lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     return "\n".join(lines) + "\n"
 
@@ -401,36 +426,55 @@ def _write_csv(path: Path, rows: Sequence[Mapping[str, Any]], columns: Sequence[
             w.writerow({k: ("" if (isinstance(v, float) and not math.isfinite(v)) else v) for k, v in r.items()})
 
 
-def run_analysis(rows: Sequence[Mapping[str, Any]], out_dir: str | Path, *, plots: bool = True) -> dict[str, Any]:
+def run_analysis(
+    rows: Sequence[Mapping[str, Any]],
+    out_dir: str | Path,
+    *,
+    plots: bool = True,
+    dataset: str = "auto",
+) -> dict[str, Any]:
     out = Path(out_dir)
     parsed, warns = clean_rows(rows)
     if not parsed:
         raise ValueError("No rows with status == ok.")
+    is_elliptic = str(dataset).strip().lower() == "elliptic"
+    metrics_used = ("test_pr_auc", "test_roc_auc", "test_recall_at_fpr") if is_elliptic else tuple(METRICS)
+    primary_used = ("test_pr_auc", "test_recall_at_fpr") if is_elliptic else PRIMARY
+    if is_elliptic:
+        warns.append("dataset=elliptic: EFL_ratio and cost-sensitive metrics skipped (no Amount)")
     prereg_values = sorted({p["prereg_status"] for p in parsed} - {""})
     prereg = "frozen" if prereg_values == ["frozen"] else "unfrozen (exploratory)"
     values = collect_values(parsed)
     if any(len(v) < 2 for d in values.values() for v in d.values() if v):
         warns.append("some cells have fewer than 2 seeds: no CI, no verdict")
-    summ, comp, rec, diag = summarise(values), compare_to_naive(values), recovery_table(values), nndf_diagnostics(parsed)
+    summ = summarise(values)
+    comp = compare_to_naive(values, primary=primary_used)
+    rec = recovery_table(values, primary=primary_used)
+    diag = nndf_diagnostics(parsed)
     mark = _mixed_temporal(values)
 
     summary_rows = [{"delay": c.delay, "method": method_label(c, latex=False, mark_no_temporal=mark), "loss": c.loss,
                      "variant": c.variant or "", "backbone": c.backbone,
                      "use_temporal": c.use_temporal, "lp": c.lp, "metric": m, **s,
-                     "verdict": comp.get((c, m), {}).get("verdict", "")} for (c, m), s in sorted(summ.items(), key=lambda kv: (_sort_key(kv[0][0]), kv[0][1]))]
+                     "verdict": comp.get((c, m), {}).get("verdict", "")}
+                    for (c, m), s in sorted(summ.items(), key=lambda kv: (_sort_key(kv[0][0]), kv[0][1]))
+                    if m in metrics_used]
     _write_csv(out / "summary.csv", summary_rows)
     _write_csv(out / "recovery.csv", rec)
     _write_csv(out / "nndf_diagnostics.csv", diag)
     files = ["summary.csv", "recovery.csv", "nndf_diagnostics.csv"]
     for delay in sorted({c.delay for (c, _m) in summ}):
         name = f"table_main_{delay}.tex"
-        (out / name).write_text(main_table_tex(delay, summ, comp, prereg), encoding="utf-8")
+        (out / name).write_text(
+            main_table_tex(delay, summ, comp, prereg, metrics_used=metrics_used, primary_used=primary_used),
+            encoding="utf-8",
+        )
         files.append(name)
-    (out / "table_recovery.tex").write_text(recovery_table_tex(rec, prereg), encoding="utf-8")
+    (out / "table_recovery.tex").write_text(recovery_table_tex(rec, prereg, primary_used=primary_used), encoding="utf-8")
     files.append("table_recovery.tex")
     figs = []
     if plots:
-        for m in PRIMARY:
+        for m in primary_used:
             if plot_metric(summ, m, out / f"fig_{m}.pdf"):
                 figs.append(f"fig_{m}.pdf")
         if figs:
@@ -439,17 +483,20 @@ def run_analysis(rows: Sequence[Mapping[str, Any]], out_dir: str | Path, *, plot
         else:
             warns.append("no figure written (matplotlib missing or no data)")
     return {"warnings": warns, "prereg": prereg, "files": files + figs, "n_runs": len(parsed),
-            "summary": summ, "comparison": comp, "recovery": rec, "nndf": diag}
+            "summary": summ, "comparison": comp, "recovery": rec, "nndf": diag,
+            "metrics_used": metrics_used, "primary_used": primary_used}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Analyse results/benchmark_results.csv")
     ap.add_argument("--results", default=str(REPO_ROOT / "results" / "benchmark_results.csv"))
     ap.add_argument("--out", default=str(REPO_ROOT / "results" / "analysis"))
+    ap.add_argument("--dataset", default="auto", choices=["auto", "ieee", "elliptic"])
     ap.add_argument("--no_plots", action="store_true")
     args = ap.parse_args(argv)
+    ds = "elliptic" if (args.dataset == "auto" and "elliptic" in str(args.results).lower()) else args.dataset
     try:
-        res = run_analysis(load_rows(args.results), args.out, plots=not args.no_plots)
+        res = run_analysis(load_rows(args.results), args.out, plots=not args.no_plots, dataset=ds)
     except (ValueError, FileNotFoundError) as exc:
         print(f"[analyzer] ERROR: {exc}")
         return 1

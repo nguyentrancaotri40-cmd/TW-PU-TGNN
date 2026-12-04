@@ -124,11 +124,18 @@ def figure_bars(values: dict, summ: dict, comp: dict, metric: str, path: Path, p
     _save(fig, path, prereg)
 
 
-def figure_lines(values: dict, summ: dict, path: Path, prereg: str, tag: str = "") -> None:
+def figure_lines(
+    values: dict,
+    summ: dict,
+    path: Path,
+    prereg: str,
+    tag: str = "",
+    primary: Sequence[str] = A.PRIMARY,
+) -> None:
     delays = _delays({c.delay for c in values})
     xs = {d: i for i, d in enumerate(delays)}
-    fig, axes = plt.subplots(1, 2, figsize=(9.2, 4.0))
-    for ax, metric in zip(axes, A.PRIMARY):
+    fig, axes = plt.subplots(1, len(primary), figsize=(4.6 * len(primary), 4.0), squeeze=False)
+    for ax, metric in zip(axes[0], primary):
         header, higher = A.METRICS[metric]
         fams: dict[tuple, list[A.Cell]] = {}
         for c in values:
@@ -164,12 +171,18 @@ def _fam_cell(f: tuple) -> A.Cell:
     return A.Cell("", f[0], f[3], f[2], f[1], f[4])
 
 
-def figure_recovery(rec: Sequence[dict], path: Path, prereg: str, tag: str = "") -> bool:
+def figure_recovery(
+    rec: Sequence[dict],
+    path: Path,
+    prereg: str,
+    tag: str = "",
+    primary: Sequence[str] = A.PRIMARY,
+) -> bool:
     if not rec:
         return False
     delays = _delays({r["delay"] for r in rec})
-    fig, axes = plt.subplots(1, 2, figsize=(9.2, 4.0))
-    for ax, metric in zip(axes, A.PRIMARY):
+    fig, axes = plt.subplots(1, len(primary), figsize=(4.6 * len(primary), 4.0), squeeze=False)
+    for ax, metric in zip(axes[0], primary):
         rows = [r for r in rec if r["metric"] == metric]
         fams = sorted({_fam(r) for r in rows}, key=lambda f: A._sort_key(_fam_cell(f)))
         width = 0.8 / max(len(delays), 1)
@@ -198,12 +211,25 @@ def figure_recovery(rec: Sequence[dict], path: Path, prereg: str, tag: str = "")
     return True
 
 
-def bundle(dirs: Sequence[Path], out_zip: Path) -> None:
+def bundle(dirs: Sequence[Path], out_zip: Path, extra_files: Sequence[Path] = ()) -> None:
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    seen: set[str] = set()
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as z:
         for root in dirs:
-            for f in root.rglob("*"):
+            if not root.exists():
+                continue
+            for f in sorted(root.rglob("*")):
                 if f.is_file():
-                    z.write(f, f.relative_to(root.parent))
+                    arc = str(f.relative_to(root.parent))
+                    if arc not in seen:
+                        seen.add(arc)
+                        z.write(f, arc)
+        for f in extra_files:
+            if f.exists() and f.is_file():
+                arc = f"raw_csv/{f.name}" if f.suffix.lower() == ".csv" else f"runs/{f.name}"
+                if arc not in seen:
+                    seen.add(arc)
+                    z.write(f, arc)
 
 
 def default_result_patterns() -> list[str]:
@@ -223,31 +249,57 @@ def expand_files(patterns: Sequence[str]) -> list[str]:
     return sorted(seen.values())
 
 
+def tabular_baseline_table_tex(delays: Sequence[str], metrics_used: Sequence[str]) -> str:
+    """Placeholder LaTeX table for tabular baselines (XGBoost / LightGBM) to ensure fair comparison."""
+    head = " & ".join(
+        ["Delay", "Model"]
+        + [A._esc(A.METRICS[m][0]) + (r" $\uparrow$" if A.METRICS[m][1] else r" $\downarrow$") for m in metrics_used]
+    )
+    blanks = " & ".join(["--"] * len(metrics_used))
+    lines = [
+        r"\begin{table}[t]", r"\centering",
+        r"\caption{Tabular baselines (placeholder for fair comparison; fill with 5-seed Mean $\pm$ 95\% CI).}",
+        r"\label{tab:tabular_baselines}",
+        r"\begin{tabular}{ll" + "c" * len(metrics_used) + "}", r"\toprule", head + r" \\", r"\midrule",
+    ]
+    for d in delays:
+        for model_name in ("XGBoost", "LightGBM"):
+            lines.append(f"{A._esc(d)} & {model_name} & {blanks} \\\\")
+    lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     out_base = KAGGLE_ROOT if KAGGLE_ROOT.exists() else REPO_ROOT / "results"
     ap = argparse.ArgumentParser(description="Figures and LaTeX tables from benchmark CSVs.")
     ap.add_argument("--results", nargs="+", default=default_result_patterns())
     ap.add_argument("--fig_dir", default=str(out_base / "figures"))
     ap.add_argument("--out_dir", default=str(out_base / "analysis"))
+    ap.add_argument("--dataset", default="auto", choices=["auto", "ieee", "elliptic"])
+    ap.add_argument("--bundle_zip", default=str(out_base / "results_final.zip"))
+    ap.add_argument("--details_dir", default=None)
     args = ap.parse_args(argv)
 
     files = expand_files(args.results)
     if not files:
         print(f"[report] ERROR: no CSV matches {args.results}")
         return 1
+    ds = "elliptic" if (args.dataset == "auto" and any("elliptic" in Path(f).name.lower() for f in files)) else args.dataset
     df = pd.concat([pd.read_csv(f, dtype=str, keep_default_na=False) for f in files], ignore_index=True)
     rows = df.to_dict("records")
     fig_dir, out_dir = Path(args.fig_dir), Path(args.out_dir)
     try:
-        res = A.run_analysis(rows, out_dir, plots=False)       # CSVs + .tex tables (same rules as the pre-registration)
+        res = A.run_analysis(rows, out_dir, plots=False, dataset=ds)       # CSVs + .tex tables (same rules as the pre-registration)
     except ValueError as exc:
         print(f"[report] ERROR: {exc}")
         return 1
     values = A.collect_values(A.clean_rows(rows)[0])
     summ, comp, rec, prereg = res["summary"], res["comparison"], res["recovery"], res["prereg"]
+    primary_used = res.get("primary_used", A.PRIMARY)
+    metrics_used = res.get("metrics_used", tuple(A.METRICS))
     _STATE["mark_no_gru"] = A._mixed_temporal(values)
 
-    print(f"[report] {len(files)} file(s), {res['n_runs']} ok runs | pre-registration: {prereg.upper()}")
+    print(f"[report] {len(files)} file(s), {res['n_runs']} ok runs | dataset={ds} | pre-registration: {prereg.upper()}")
     for f in files:
         print(f"[report] using {f}")
     for w in res["warnings"]:
@@ -259,15 +311,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         cp = {k: x for k, x in comp.items() if k[0].backbone == bb}
         rc = [x for x in rec if x["backbone"] == bb]
         figure_bars(v, s, cp, "test_pr_auc", fig_dir / f"fig1_pr_auc_bars_{bb}.png", prereg, bb)
-        figure_bars(v, s, cp, "test_efl_ratio", fig_dir / f"fig2_efl_bars_{bb}.png", prereg, bb)
-        figure_lines(v, s, fig_dir / f"fig3_delay_lines_{bb}.png", prereg, bb)
-        figure_recovery(rc, fig_dir / f"fig4_recovery_{bb}.png", prereg, bb)
+        if "test_efl_ratio" in metrics_used:
+            figure_bars(v, s, cp, "test_efl_ratio", fig_dir / f"fig2_efl_bars_{bb}.png", prereg, bb)
+        else:
+            figure_bars(v, s, cp, "test_recall_at_fpr", fig_dir / f"fig2_recall_bars_{bb}.png", prereg, bb)
+        figure_lines(v, s, fig_dir / f"fig3_delay_lines_{bb}.png", prereg, bb, primary=primary_used)
+        figure_recovery(rc, fig_dir / f"fig4_recovery_{bb}.png", prereg, bb, primary=primary_used)
+
+    (out_dir / "table_tabular_baseline.tex").write_text(
+        tabular_baseline_table_tex(_delays({c.delay for c in values}), metrics_used),
+        encoding="utf-8",
+    )
 
     tab = pd.DataFrame([{"delay": c.delay, "backbone": c.backbone,
                          "method": A.method_label(c, latex=False, mark_no_temporal=_STATE["mark_no_gru"]).replace("\n", " "),
                          "metric": m, "n": int(s["n"]), "mean": round(s["mean"], 4), "ci_half": round(s["half"], 4),
                          "verdict": comp.get((c, m), {}).get("verdict", "")}
-                        for (c, m), s in summ.items() if m in A.PRIMARY])
+                        for (c, m), s in summ.items() if m in primary_used])
     print("\n" + tab.sort_values(["delay", "backbone", "metric", "method"]).to_string(index=False))
     if res["nndf"]:
         diag = pd.DataFrame(res["nndf"])[["delay", "backbone", "variant", "n_seeds", "nndf_prior",
@@ -280,8 +340,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     for f in sorted(out_dir.glob("table_*.tex")):
         print(f"% ---- {f.name} ----")
         print(f.read_text(encoding="utf-8"))
-    bundle([fig_dir, out_dir], out_base / "report_bundle.zip")
-    print(f"[report] figures -> {fig_dir} | tables/CSV -> {out_dir} | zip -> {out_base / 'report_bundle.zip'}")
+    zip_path = Path(args.bundle_zip)
+    extra: list[Path] = [Path(f) for f in files]
+    det_dir = Path(args.details_dir) if args.details_dir else (out_base / "runs")
+    if det_dir.exists():
+        extra.extend(sorted(det_dir.glob("*.json")))
+    bundle([fig_dir, out_dir], zip_path, extra_files=extra)
+    print(f"[report] figures -> {fig_dir} | tables/CSV -> {out_dir} | zip -> {zip_path}")
     return 0
 
 

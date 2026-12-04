@@ -87,7 +87,7 @@ sampler:
   num_neighbors:
   - 15
   - 10
-  batch_size: 256
+  batch_size: 1024
   eval_batch_size: 2048
   temporal_strategy: uniform
   strict_time: false

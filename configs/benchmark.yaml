@@ -9,6 +9,7 @@ benchmark:
   # Each delay name = a folder under --processed_root (e.g. data/IEEE-CIS/processed_cap2000/<name>),
   # produced by: python scripts/prepare_ieee.py --delay_config configs/<name>.yaml
   delays: [delay_low, delay_high, delay_very_high]
+  elliptic_delays: [delay_low, delay_high]  # Elliptic has only 49 steps: delay_very_high is excluded
   backbone: sage
   # Per INVOCATION guard: the runner stops cleanly before this many hours (CLI --max_hours overrides it).
   # A Kaggle GPU session lasts at most ~12 h, so stay below it and re-run the same command to resume.

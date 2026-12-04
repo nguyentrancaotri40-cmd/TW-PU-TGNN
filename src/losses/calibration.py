@@ -451,9 +451,23 @@ def estimate_mature_cohort_prior(
     pi_pop = adjusted_population_prior(y_obs, pnu_status, age_days, window_days, mature_labeled_view, eps=eps)
     n_p, n_u = young_counts(pnu_status, age_days, window_days, view)
     if n_u > 0:
-        # Blend mature sliding rate with population-adjusted unlabeled prior and clamp to safe bounds.
-        raw_u = unlabeled_prior(pi_pop, n_p, n_u, eps=eps, min_prior=min_prior)
-        pi_est = 0.5 * raw_u + 0.5 * min(float(sw.prior), max_prior)
+        age_f = age_days.reshape(-1).float()
+        young_mask = view & (age_f < window_days)
+        c_bar = float((age_f[young_mask].clamp(min=0.0, max=float(window_days)) / float(window_days)).mean()) if bool(young_mask.any()) else 0.5
+        c_bar = min(max(c_bar, 0.25), 0.95)
+        n_p_corr = min(n_p / c_bar, float(n_p + n_u))
+        pi_u_survival = max(n_p_corr - n_p, 0.0) / float(n_u)
+
+        mature_total = sum(sw.window_counts)
+        view_total = max(int(mature_labeled_view.sum()), 1)
+        mature_truncated = (len(sw.window_counts) < 2) or (mature_total / view_total < 0.15)
+        if mature_truncated:
+            # Short-span datasets (e.g. Elliptic 49 weeks with W=30) have too few mature steps;
+            # rely on survival/censoring-corrected young rate instead of unadjusted pi_pop.
+            pi_est = 0.8 * pi_u_survival + 0.2 * min(float(sw.prior), max_prior)
+        else:
+            raw_u = unlabeled_prior(pi_pop, n_p, n_u, eps=eps, min_prior=min_prior)
+            pi_est = 0.75 * raw_u + 0.25 * min(float(sw.prior), max_prior)
     else:
         pi_est = float(sw.prior)
     pi_clamped = float(min(max(pi_est, min_prior), max_prior))

@@ -1,0 +1,168 @@
+# ================================================================================================
+# Cell 0: Clone code & Cài môi trường
+# ================================================================================================
+# 1. Kiểm tra GPU phần cứng trước
+!nvidia-smi
+
+import subprocess, sys, os, glob
+from pathlib import Path
+
+# 2. Clone repo (nếu đã tồn tại thì git pull)
+REPO_DIR = Path("/kaggle/working/TW-PU-TGNN")
+if (REPO_DIR / ".git").exists():
+    !git -C /kaggle/working/TW-PU-TGNN pull --ff-only
+else:
+    !git clone https://github.com/nguyentrancaotri40-cmd/TW-PU-TGNN.git /kaggle/working/TW-PU-TGNN
+%cd /kaggle/working/TW-PU-TGNN
+
+# 3. Cài đặt thư viện phụ trợ + PyG KHÔNG đè lên Torch GPU của Kaggle (--no-deps)
+!pip install -q scipy pyyaml pandas matplotlib pytest tqdm requests psutil fsspec aiohttp pyparsing
+!pip install -q --no-deps torch_geometric
+
+import torch
+assert torch.cuda.is_available(), "CUDA chưa sẵn sàng! Hãy bật GPU (T4 x2) trong Kaggle Settings -> Accelerator."
+_tv = torch.__version__.split("+")[0]
+_cu = ("cu" + torch.version.cuda.replace(".", "")) if torch.version.cuda else "cpu"
+!pip install -q --no-deps pyg_lib -f https://data.pyg.org/whl/torch-{_tv}+{_cu}.html
+
+# 4. Verify môi trường sau khi cài
+import torch_geometric.typing as pyg_typing
+print(f"torch={torch.__version__} | cuda={torch.version.cuda} | cuda_available={torch.cuda.is_available()} | gpu_count={torch.cuda.device_count()}")
+print(f"WITH_PYG_LIB={getattr(pyg_typing, 'WITH_PYG_LIB', False)}")
+assert getattr(pyg_typing, "WITH_PYG_LIB", False), "pyg_lib chưa kích hoạt được!"
+
+# ================================================================================================
+# Cell 1: Trỏ đường dẫn Dataset & Chạy Resume (Code Python chạy song song)
+# ================================================================================================
+import subprocess, sys, os
+from pathlib import Path
+
+# ĐƯỜNG DẪN THỰC TẾ TRÊN KAGGLE (Tự kiểm tra 2 kiểu mount /kaggle/input/datasets/... và /kaggle/input/...)
+def _pick_path(*candidates):
+    for p in candidates:
+        if Path(p).exists():
+            return p
+    return candidates[0]
+
+INPUT_CSV_DIR = _pick_path(
+    "/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data",
+    "/kaggle/input/tw-pu-tgnn-data",
+)
+IEEE_DATA_ROOT = _pick_path(
+    "/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data/IEEE-CIS/processed_cap2000",
+    "/kaggle/input/tw-pu-tgnn-data/IEEE-CIS/processed_cap2000",
+)
+ELLIPTIC_DATA_ROOT = _pick_path(
+    "/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data/Elliptic/processed",
+    "/kaggle/input/tw-pu-tgnn-data/Elliptic/processed",
+)
+OUTPUT_DIR = "/kaggle/working/results"
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+# 0) Kiểm tra tồn tại của thư mục dữ liệu và 4 file CSV trước khi chạy
+required_paths = [
+    ("IEEE_DATA_ROOT", IEEE_DATA_ROOT),
+    ("ELLIPTIC_DATA_ROOT", ELLIPTIC_DATA_ROOT),
+    ("elliptic_sage_csv", f"{INPUT_CSV_DIR}/elliptic_benchmark_results_hybrid_sage.csv"),
+    ("elliptic_gat_csv", f"{INPUT_CSV_DIR}/elliptic_benchmark_results_hybrid_gat.csv"),
+    ("ieee_sage_csv", f"{INPUT_CSV_DIR}/ieee_benchmark_results_hybrid_sage.csv"),
+    ("ieee_gat_csv", f"{INPUT_CSV_DIR}/ieee_benchmark_results_hybrid_gat.csv"),
+]
+missing = [(name, p) for name, p in required_paths if not Path(p).exists()]
+if missing:
+    print("❌ THIẾU ĐƯỜNG DẪN / FILE:")
+    for name, p in missing:
+        print(f"   - {name}: {p}")
+    print("\n📂 Các thư mục hiện có trong /kaggle/input:")
+    for root, dirs, files in os.walk("/kaggle/input"):
+        level = root.replace("/kaggle/input", "").count(os.sep)
+        if level <= 3:
+            print("  " * level + f"- {root}/ ({len(files)} files)")
+    raise FileNotFoundError("Hãy kiểm tra lại tên dataset trong INPUT_CSV_DIR / IEEE_DATA_ROOT / ELLIPTIC_DATA_ROOT.")
+
+# 1) Nạp & xác nhận 2 file CSV Elliptic (tất cả 50/50 runs đã ok -> script tự động bỏ qua, chỉ copy sang OUTPUT_DIR)
+for bb in ("sage", "gat"):
+    cmd_ell = [
+        sys.executable, "-u", "scripts/run_benchmark.py",
+        "--config", "configs/base.yaml", "--benchmark", "configs/benchmark.yaml",
+        "--dataset", "elliptic", "--processed_root", ELLIPTIC_DATA_ROOT,
+        "--delays", "delay_low", "delay_high",
+        "--only_group", f"main_{bb}", f"oracle_{bb}",
+        "--seed_results", f"{INPUT_CSV_DIR}/elliptic_benchmark_results_hybrid_{bb}.csv",
+        "--results", f"{OUTPUT_DIR}/elliptic_benchmark_results_hybrid_{bb}.csv",
+        "--allow_config_change", "--device", "cuda", "--max_hours", "10.5"
+    ]
+    print(f"🔎 Kiểm tra/nạp Elliptic ({bb.upper()})...")
+    try:
+        subprocess.run(cmd_ell, check=True)
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(
+            f"❌ Lỗi khi nạp Elliptic ({bb.upper()}) (exit code {e.returncode}). "
+            f"Kiểm tra lại {ELLIPTIC_DATA_ROOT} (cần có delay_low/ và delay_high/) "
+            f"hoặc file CSV {INPUT_CSV_DIR}/elliptic_benchmark_results_hybrid_{bb}.csv."
+        ) from e
+
+# 2) Cấu hình lệnh Resume cho IEEE-CIS SAGE (GPU 0) và GAT (GPU 1)
+cmd_ieee_sage = [
+    sys.executable, "-u", "scripts/run_benchmark.py",
+    "--config", "configs/base.yaml", "--benchmark", "configs/benchmark.yaml",
+    "--dataset", "ieee", "--processed_root", IEEE_DATA_ROOT,
+    "--delays", "delay_low", "delay_high", "delay_very_high",
+    "--only_group", "main_sage", "oracle_sage",
+    "--seed_results", f"{INPUT_CSV_DIR}/ieee_benchmark_results_hybrid_sage.csv",
+    "--results", f"{OUTPUT_DIR}/ieee_benchmark_results_hybrid_sage.csv",
+    "--allow_config_change", "--device", "cuda", "--max_hours", "10.5"
+]
+
+cmd_ieee_gat = [
+    sys.executable, "-u", "scripts/run_benchmark.py",
+    "--config", "configs/base.yaml", "--benchmark", "configs/benchmark.yaml",
+    "--dataset", "ieee", "--processed_root", IEEE_DATA_ROOT,
+    "--delays", "delay_low", "delay_high", "delay_very_high",
+    "--only_group", "main_gat", "oracle_gat",
+    "--seed_results", f"{INPUT_CSV_DIR}/ieee_benchmark_results_hybrid_gat.csv",
+    "--results", f"{OUTPUT_DIR}/ieee_benchmark_results_hybrid_gat.csv",
+    "--allow_config_change", "--device", "cuda", "--max_hours", "10.5"
+]
+
+# Chạy song song trên 2 GPU
+env_sage = dict(os.environ, CUDA_VISIBLE_DEVICES="0")
+env_gat = dict(os.environ, CUDA_VISIBLE_DEVICES="1")
+
+print("🚀 Bắt đầu Resume IEEE-CIS cho SAGE (GPU 0)...")
+p1 = subprocess.Popen(cmd_ieee_sage, env=env_sage)
+
+print("🚀 Bắt đầu Resume IEEE-CIS cho GAT (GPU 1)...")
+p2 = subprocess.Popen(cmd_ieee_gat, env=env_gat)
+
+p1.wait()
+p2.wait()
+print("✅ Hoàn tất toàn bộ Resume!")
+
+# ================================================================================================
+# Cell 2: Xuất báo cáo riêng từng Dataset (Chạy sau khi Cell 1 xong)
+# ================================================================================================
+import subprocess, sys, shutil
+
+# QUAN TRỌNG: Phải chạy make_report.py RIÊNG cho từng dataset (không gộp chung IEEE + Elliptic vì trùng run_id!)
+subprocess.run([
+    sys.executable, "scripts/make_report.py",
+    "--results",
+    "/kaggle/working/results/elliptic_benchmark_results_hybrid_gat.csv",
+    "/kaggle/working/results/elliptic_benchmark_results_hybrid_sage.csv",
+    "--fig_dir", "/kaggle/working/figures_elliptic",
+    "--out_dir", "/kaggle/working/analysis_elliptic"
+], check=False)
+
+subprocess.run([
+    sys.executable, "scripts/make_report.py",
+    "--results",
+    "/kaggle/working/results/ieee_benchmark_results_hybrid_gat.csv",
+    "/kaggle/working/results/ieee_benchmark_results_hybrid_sage.csv",
+    "--fig_dir", "/kaggle/working/figures_ieee",
+    "--out_dir", "/kaggle/working/analysis_ieee"
+], check=False)
+
+# Nén tất cả file kết quả để tải về
+shutil.make_archive("/kaggle/working/results_final", "zip", "/kaggle/working/results")
+print("✅ Đã tạo xong báo cáo riêng cho Elliptic & IEEE-CIS và file zip: results_final.zip")

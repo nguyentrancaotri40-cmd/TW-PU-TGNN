@@ -1,0 +1,4 @@
+delay,backbone,use_temporal,lp,variant,n_seeds,nndf_prior,nndf_prior_estimated,nndf_prior_pooled,nndf_prior_unlabeled_raw,diag_true_fraud_rate_in_U,nndf_clamped_best,nndf_clamped_mean,nndf_neg_risk_raw_best,nndf_pos_risk_best,n_empty_batches_total,nndf_negative_risk_rate,nndf_ascent_rate,nndf_zero_pu_rate,nndf_prior_used_mean,nndf_u_kept_frac_mean,nndf_pu_loss_mean,calib_T_best,calib_T_raw_best,calib_T_floor_hits
+delay_high,sage,True,True,,5,0.02374316781763708,0.02374316781763708,,,0.013869828544557095,,,,,,,,,,,,,,
+delay_low,gat,True,True,,5,0.021107487794589267,0.021107487794589267,,,0.018217626959085464,,,,,,,,,,,,,,
+delay_low,sage,True,True,,5,0.021107487794589267,0.021107487794589267,,,0.018217626959085464,,,,,,,,,,,,,,
