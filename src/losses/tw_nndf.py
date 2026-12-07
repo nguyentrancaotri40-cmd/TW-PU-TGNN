@@ -88,7 +88,7 @@ class TimeWindowNNDFLoss(nn.Module):
         unlabeled_statuses: Sequence[str] = ("U",),
         mode: NNDFMode = "clamp",
         beta: float = 0.0,
-        gamma: float = 1.0,
+        gamma: float = 0.5,
         amount_weighted: bool = False,
         amount_ref: float | None = None,
         max_weight: float = 10.0,
@@ -154,10 +154,13 @@ class TimeWindowNNDFLoss(nn.Module):
         if a.numel() != n:
             raise ValueError("amount must have the same length as preds.")
 
-        # FIX(Spec): Cost-Sensitive w = log1p(TransactionAmt) chuẩn hóa mean=1.0 trong batch
+        # FIX(Spec): Cost-Sensitive w = log1p(TransactionAmt) chuẩn hóa mean=1.0, kẹp [0.5, 3.0]
         w = torch.log1p(a.clamp(min=0.0))
         w = w / w.mean().clamp_min(1e-8)
-        return w.clamp(min=0.0, max=self.max_weight)
+        hi = min(3.0, self.max_weight)
+        lo = min(0.5, hi)
+        w = w.clamp(min=lo, max=hi)
+        return w / w.mean().clamp_min(1e-8)
 
     def risks(
         self,
@@ -280,7 +283,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         unlabeled_statuses: Sequence[str] = ("U",),
         mode: NNDFMode = "nnpu",
         beta: float = 0.0,
-        gamma: float = 1.0,
+        gamma: float = 0.5,
         amount_weighted: bool = False,
         amount_ref: float | None = None,
         max_weight: float = 10.0,
@@ -374,9 +377,12 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             self._u_logits, self._u_n = [], 0
             if self.use_calibrated_prior and self.calibrator.last_raw_temperature is not None and u_z.numel() > 0:
                 pi_cal = calibrated_prior(u_z, self.calibrator.scaler)
-                self.prior = combine_sliding_and_calibrated_prior(
+                blended = combine_sliding_and_calibrated_prior(
                     self._base_prior, pi_cal, blend=self.prior_blend
                 )
+                lo = max(_PRIOR_EPS, 0.6 * self._base_prior)
+                hi = min(1.0 - _PRIOR_EPS, 1.4 * self._base_prior)
+                self.prior = float(min(max(blended, lo), hi))
         return t_new
 
     def _bce(self, logits: Tensor, target: Tensor) -> Tensor:
@@ -438,11 +444,15 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
                 self.amount_min_age_days,
             )
 
-        # ---- BCE: P=1, N=0, trusted-U=0 -----------------------------------
+        # ---- BCE: P_mature=1, N_mature=0, trusted-U=0 -----------------------
         is_pos = view & (pnu == PNU_P)
         is_observed_n = view & (pnu == PNU_N)
+        if self.maturity_window_days is not None and age is not None:
+            is_pos_mature = is_pos & (age >= self.maturity_window_days)
+        else:
+            is_pos_mature = is_pos
 
-        keep_bce = is_pos | is_observed_n | trusted
+        keep_bce = is_pos_mature | is_observed_n | trusted
 
         if bool(keep_bce.any()):
             bce = self._bce(
@@ -504,6 +514,11 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         )
 
         view_pu = view
+        if self.maturity_window_days is not None and age is not None:
+            # Exclude mature P from PU region when immature P exist so mature -> BCE, immature -> nnPU
+            is_pos_immature = is_pos & (age < self.maturity_window_days)
+            if bool(is_pos_immature.any()):
+                view_pu = view_pu & ~(is_pos & (age >= self.maturity_window_days))
 
         u_raw = view & (pnu == PNU_U)
         u_remaining = view & (pnu_pu == PNU_U)
@@ -533,7 +548,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             u_kept = u_remaining & confident
 
             # Mask only U rows in the grey zone. P rows remain in PU.
-            view_pu = view & ~(u_remaining & ~confident)
+            view_pu = view_pu & ~(u_remaining & ~confident)
 
         n_u_remaining = u_remaining.sum().to(preds.dtype)
         n_u_kept = u_kept.sum().to(preds.dtype)
@@ -619,10 +634,8 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
                 return self._bce(preds[keep_warmup], is_pos[keep_warmup].to(preds.dtype))
             return zero_loss(preds)
         if current_epoch is not None:
-            n_total = view.sum().to(preds.dtype).clamp_min(1.0)
-            w_mature = keep_bce.sum().to(preds.dtype) / n_total
-            w_immature = n_u_kept / n_total
-            return w_mature * bce + self.lambda_pu * w_immature * pu
+            ramp = min(1.0, float(current_epoch - self.warmup_epochs) / 3.0)
+            return bce + (self.lambda_pu * ramp) * pu
         return bce + self.lambda_pu * pu
 
 

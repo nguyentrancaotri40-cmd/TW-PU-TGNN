@@ -115,7 +115,7 @@ loss:
     unlabeled_statuses: [U]
     mode: nnpu
     beta: 0.0
-    gamma: 1.0
+    gamma: 0.5
     lambda_pu: 0.3               # locked V1.5 (design choice, KHÔNG CHẮC)
     prior_mode: sliding_unlabeled  # mature_mean | sliding_window | sliding_unlabeled | sliding_dynamic
     prior_span_days: 14

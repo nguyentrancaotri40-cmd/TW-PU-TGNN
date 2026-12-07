@@ -1,305 +1,184 @@
-# =====================================================================
-# CELL KAGGLE 0: CẤU HÌNH CHẠY FULL MAIN CẢ 2 BỘ (IEEE-CIS + ELLIPTIC)
-# =====================================================================
-import csv, glob, json, os, shutil, subprocess, sys, time
+# ================================================================================================
+# CELL 0: CLONE CODE, CÀI MÔI TRƯỜNG & KIỂM TRA DỮ LIỆU / PYTEST
+# ================================================================================================
+!nvidia-smi
+
+import os, subprocess, sys
 from pathlib import Path
 
-MODE = "benchmark"         # "smoke" | "profile" | "benchmark" | "ablation"
-BATCH = "both_parallel"    # Tận dụng GPU T4 x2: GPU0 = SAGE, GPU1 = GAT chạy song song
-DATASET = "all"            # "ieee" | "elliptic" | "all"
-REPO_URL = "https://github.com/nguyentrancaotri40-cmd/TW-PU-TGNN.git"
-BRANCH = "main"
-WORK = "/kaggle/working"
-REPO = f"{WORK}/TW-PU-TGNN"
-WEEKLY_GPU_HOURS = 30
-MAX_HOURS = 11             # Tự động dừng sạch trước ngưỡng 12h của Kaggle để bảo toàn CSV
-ASSUME_RUN_MINUTES = 10
+REPO_DIR = Path("/kaggle/working/TW-PU-TGNN")
+if (REPO_DIR / ".git").exists():
+    !git -C /kaggle/working/TW-PU-TGNN pull --ff-only
+else:
+    !git clone https://github.com/nguyentrancaotri40-cmd/TW-PU-TGNN.git /kaggle/working/TW-PU-TGNN
+%cd /kaggle/working/TW-PU-TGNN
 
-RESULT_NAMES = {"sage": "benchmark_results_hybrid_sage.csv", "gat": "benchmark_results_hybrid_gat.csv"}
-GROUPS = {"sage": ["main_sage", "oracle_sage"], "gat": ["main_gat", "oracle_gat"]}
+!pip install -q scipy pyyaml pandas matplotlib pytest tqdm requests psutil fsspec aiohttp pyparsing
+!pip install -q --no-deps torch_geometric
 
-
-def sh(cmd, cwd=None, env=None, check=True, echo=True):
-    """Run a command, stream its output, raise on failure."""
-    if echo:
-        print("$", cmd if isinstance(cmd, str) else " ".join(map(str, cmd)))
-    p = subprocess.Popen(
-        cmd,
-        shell=isinstance(cmd, str),
-        cwd=cwd,
-        env=env,
-        text=True,
-        bufsize=1,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    for line in p.stdout:
-        print(line, end="")
-    rc = p.wait()
-    if check and rc:
-        raise RuntimeError(f"command failed with exit code {rc}")
-    return rc
-
-
-assert MODE in ("smoke", "profile", "benchmark", "ablation"), MODE
-assert BATCH in ("sage", "gat", "both_parallel"), BATCH
-assert DATASET in ("ieee", "elliptic", "all"), DATASET
-print(f"MODE = {MODE} | BATCH = {BATCH} | DATASET = {DATASET} | MAX_HOURS = {MAX_HOURS}")
-# =====================================================================
-# CELL KAGGLE 1: CLONE REPO MỚI TỪ GITHUB
-# =====================================================================
-url = REPO_URL
-try:
-    from kaggle_secrets import UserSecretsClient
-    url = REPO_URL.replace("https://", f"https://{UserSecretsClient().get_secret('GITHUB_TOKEN')}@")
-except Exception:
-    pass
-
-if Path(REPO).exists():
-    shutil.rmtree(REPO)
-sh(["git", "clone", "--depth", "1", "-b", BRANCH, url, REPO], echo=False)
-sh(["git", "-C", REPO, "remote", "set-url", "origin", REPO_URL], echo=False)
-sh(["git", "-C", REPO, "log", "-1", "--format=%H %ad %s"])
-# =====================================================================
-# CELL KAGGLE 2: CÀI MÔI TRƯỜNG (torch_geometric + pyg_lib)
-# =====================================================================
 import torch
+assert torch.cuda.is_available(), "CUDA chưa sẵn sàng! Hãy bật GPU (T4 x2) trong Kaggle Settings."
+_tv = torch.__version__.split("+")[0]
+_cu = ("cu" + torch.version.cuda.replace(".", "")) if torch.version.cuda else "cpu"
+!pip install -q --no-deps pyg_lib -f https://data.pyg.org/whl/torch-{_tv}+{_cu}.html
 
-tv = torch.__version__.split("+")[0]
-parts = tv.split(".")
-tv_minor = f"{parts[0]}.{parts[1]}.0"
-cu = torch.version.cuda
-tag = "cpu" if cu is None else "cu" + cu.replace(".", "")
-print(f"torch={torch.__version__} cuda={cu} -> wheel tag {tag}")
+import torch_geometric.typing as pyg_typing
+print(f"torch={torch.__version__} | cuda={torch.version.cuda} | cuda_available={torch.cuda.is_available()} | gpu_count={torch.cuda.device_count()}")
+print(f"WITH_PYG_LIB={getattr(pyg_typing, 'WITH_PYG_LIB', False)}")
+assert getattr(pyg_typing, "WITH_PYG_LIB", False), "pyg_lib chưa kích hoạt được!"
+assert torch.cuda.device_count() >= 2, "Cần 2 GPU (T4 x2) để chạy song song!"
 
-sh([sys.executable, "-m", "pip", "install", "-q", "torch_geometric", "scipy", "pyyaml", "pandas", "matplotlib", "pytest"])
+DATA_INPUT = Path("/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data")
+IEEE_ROOT = DATA_INPUT / "IEEE-CIS" / "processed_cap2000"
+ELLIPTIC_ROOT = DATA_INPUT / "Elliptic" / "processed"
+for name, p in [("DATA_INPUT", DATA_INPUT), ("IEEE_ROOT", IEEE_ROOT), ("ELLIPTIC_ROOT", ELLIPTIC_ROOT)]:
+    assert p.is_dir(), f"Không tìm thấy thư mục {name}: {p}"
+print(f"Verified paths: {IEEE_ROOT} & {ELLIPTIC_ROOT}")
 
-urls = list(dict.fromkeys([
-    f"https://data.pyg.org/whl/torch-{tv}+{tag}.html",
-    f"https://data.pyg.org/whl/torch-{tv_minor}+{tag}.html",
-]))
-rc = 1
-for u in urls:
-    print(f"Đang thử tải pyg_lib từ: {u}")
-    rc = sh([sys.executable, "-m", "pip", "install", "-q", "pyg_lib", "-f", u], check=False)
-    if rc == 0:
-        break
+!pytest -q
 
-if rc:
-    print("\n[WARN] Không có wheel cài sẵn. Đang build pyg-lib từ source...")
-    sh([sys.executable, "-m", "pip", "install", "-q", "ninja", "wheel"])
-    sh([sys.executable, "-m", "pip", "install", "--no-build-isolation", "git+https://github.com/pyg-team/pyg-lib.git"])
+%%bash
+# ================================================================================================
+# CELL 1: XÓA KẾT QUẢ CŨ & CHẠY GIAI ĐOẠN 1 - SONG SONG IEEE-CIS (GPU 0 = SAGE | GPU 1 = GAT)
+# ================================================================================================
+set -euo pipefail
 
-sh([sys.executable, "-c",
-    "import torch_geometric.typing as t; ok=getattr(t,'WITH_PYG_LIB',False); print('WITH_PYG_LIB =', ok); assert ok"])
-# =====================================================================
-# CELL KAGGLE 3: KIỂM TRA CẤU HÌNH & FILE THIẾT YẾU
-# =====================================================================
-import yaml
+DATA_INPUT="/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data"
+IEEE_ROOT="$DATA_INPUT/IEEE-CIS/processed_cap2000"
+ELLIPTIC_ROOT="$DATA_INPUT/Elliptic/processed"
 
-def _read(p):
-    return (Path(REPO) / p).read_text(encoding="utf-8")
+for d in "$DATA_INPUT" "$IEEE_ROOT" "$ELLIPTIC_ROOT"; do
+  if [ ! -d "$d" ]; then
+    echo "ERROR: Missing directory $d" >&2
+    exit 1
+  fi
+done
 
-base = yaml.safe_load(_read("configs/base.yaml"))
-bench = yaml.safe_load(_read("configs/benchmark.yaml"))["benchmark"]
+echo "=== Xóa sạch kết quả cũ trong /kaggle/working/results ==="
+rm -rf /kaggle/working/results/* /kaggle/working/results_final.zip
+mkdir -p /kaggle/working/results
 
-required_files = [
-    "configs/base.yaml",
-    "configs/benchmark.yaml",
-    "scripts/run_benchmark.py",
-    "scripts/run_ablation.py",
-    "src/train/trainer.py",
-    "src/data/elliptic_loader.py",
-]
-missing = [f for f in required_files if not (Path(REPO) / f).exists()]
-assert not missing, f"Thiếu file quan trọng trong repo: {missing}"
+echo "=== GIAI ĐOẠN 1: CHẠY SONG SONG IEEE-CIS (5 seeds x 3 delays) ==="
+CUDA_VISIBLE_DEVICES=0 python scripts/run_benchmark.py \
+  --config configs/base.yaml \
+  --dataset ieee \
+  --processed_root "$IEEE_ROOT" \
+  --only_group main_sage oracle_sage \
+  --seeds 42 43 44 45 46 \
+  --delays delay_low delay_high delay_very_high \
+  --results /kaggle/working/results/ieee_benchmark_results_sage.csv \
+  --details_dir /kaggle/working/results/runs_ieee_sage \
+  --device cuda:0 \
+  --max_hours 9.5 &
+PID_IEEE_SAGE=$!
 
-on_groups = {n: g.get("use_temporal") for n, g in bench["groups"].items() if g.get("enabled", True)}
-print("OK: Đã nạp cấu hình thành công!")
-print(" - strict_time  :", base["sampler"]["strict_time"])
-print(" - use_temporal :", base["model"]["use_temporal"], "| groups:", on_groups)
-print(" - lp_features  :", base["features"]["lp_features"]["enabled"])
-print(" - loss / mode  :", base["loss"]["tw_nndf"]["variant"], "+", base["loss"]["tw_nndf"]["mode"])
-print(" - delays       :", bench["delays"])
-# =====================================================================
-# CELL KAGGLE 4: DATA (IEEE-CIS cap2000/nocap & ELLIPTIC) + GPU + PYTEST + DRY RUN
-# =====================================================================
-DEFAULT_IEEE_CAP2000 = "/kaggle/input/tw-pu-tgnn-data/IEEE-CIS/processed_cap2000"
-DEFAULT_IEEE_NOCAP = "/kaggle/input/tw-pu-tgnn-data/IEEE-CIS/processed_nocap"
-DEFAULT_ELLIPTIC = "/kaggle/input/tw-pu-tgnn-data/Elliptic/processed"
+CUDA_VISIBLE_DEVICES=1 python scripts/run_benchmark.py \
+  --config configs/base.yaml \
+  --dataset ieee \
+  --processed_root "$IEEE_ROOT" \
+  --only_group main_gat oracle_gat \
+  --seeds 42 43 44 45 46 \
+  --delays delay_low delay_high delay_very_high \
+  --results /kaggle/working/results/ieee_benchmark_results_gat.csv \
+  --details_dir /kaggle/working/results/runs_ieee_gat \
+  --device cuda:0 \
+  --max_hours 9.5 &
+PID_IEEE_GAT=$!
 
-all_hits = sorted(glob.glob("/kaggle/input/**/delay_high/meta.json", recursive=True))
-assert all_hits, "Không tìm thấy delay_high/meta.json nào dưới /kaggle/input/: bạn đã Add Input dataset chưa?"
+wait $PID_IEEE_SAGE
+wait $PID_IEEE_GAT
+echo "=== HOÀN TẤT GIAI ĐOẠN 1 (IEEE-CIS) ==="
 
-ieee_cap_hits = [p for p in all_hits if "processed_cap2000" in p.replace("\\", "/")]
-ieee_nocap_hits = [p for p in all_hits if "processed_nocap" in p.replace("\\", "/")]
-elliptic_hits = [p for p in all_hits if "elliptic" in p.lower()]
+%%bash
+# ================================================================================================
+# CELL 2: CHẠY GIAI ĐOẠN 2 - SONG SONG ELLIPTIC (GPU 0 = SAGE | GPU 1 = GAT)
+# ================================================================================================
+set -euo pipefail
 
-IEEE_ROOT = DEFAULT_IEEE_CAP2000 if Path(DEFAULT_IEEE_CAP2000).exists() else (
-    str(Path(ieee_cap_hits[0]).parent.parent) if ieee_cap_hits else None
-)
-IEEE_NOCAP_ROOT = DEFAULT_IEEE_NOCAP if Path(DEFAULT_IEEE_NOCAP).exists() else (
-    str(Path(ieee_nocap_hits[0]).parent.parent) if ieee_nocap_hits else None
-)
-ELLIPTIC_ROOT = DEFAULT_ELLIPTIC if Path(DEFAULT_ELLIPTIC).exists() else (
-    str(Path(elliptic_hits[0]).parent.parent) if elliptic_hits else None
-)
+DATA_INPUT="/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data"
+IEEE_ROOT="$DATA_INPUT/IEEE-CIS/processed_cap2000"
+ELLIPTIC_ROOT="$DATA_INPUT/Elliptic/processed"
 
-if IEEE_ROOT:
-    missing_ieee = [d for d in ("delay_low", "delay_high", "delay_very_high") if not (Path(IEEE_ROOT) / d / "meta.json").exists()]
-    assert not missing_ieee, f"Thiếu {missing_ieee} trong {IEEE_ROOT}."
+for d in "$DATA_INPUT" "$IEEE_ROOT" "$ELLIPTIC_ROOT"; do
+  if [ ! -d "$d" ]; then
+    echo "ERROR: Missing directory $d" >&2
+    exit 1
+  fi
+done
 
-if ELLIPTIC_ROOT:
-    missing_ell = [d for d in ("delay_low", "delay_high") if not (Path(ELLIPTIC_ROOT) / d / "meta.json").exists()]
-    assert not missing_ell, f"Thiếu {missing_ell} trong {ELLIPTIC_ROOT}."
+echo "=== GIAI ĐOẠN 2: CHẠY SONG SONG ELLIPTIC (5 seeds x 2 delays) ==="
+CUDA_VISIBLE_DEVICES=0 python scripts/run_benchmark.py \
+  --config configs/base.yaml \
+  --dataset elliptic \
+  --processed_root "$ELLIPTIC_ROOT" \
+  --only_group main_sage oracle_sage \
+  --seeds 42 43 44 45 46 \
+  --delays delay_low delay_high \
+  --results /kaggle/working/results/elliptic_benchmark_results_sage.csv \
+  --details_dir /kaggle/working/results/runs_elliptic_sage \
+  --device cuda:0 \
+  --max_hours 2.0 &
+PID_ELL_SAGE=$!
 
-DATA_ROOT = IEEE_ROOT or ELLIPTIC_ROOT
-DRY_DATASET = "ieee" if IEEE_ROOT else "elliptic"
-os.environ["DATA_ROOT"] = DATA_ROOT
-os.environ["PYTHONPATH"] = REPO
-os.makedirs(f"{WORK}/results", exist_ok=True)
-print("IEEE_ROOT (cap2000) =", IEEE_ROOT)
-print("IEEE_NOCAP_ROOT     =", IEEE_NOCAP_ROOT)
-print("ELLIPTIC_ROOT       =", ELLIPTIC_ROOT)
+CUDA_VISIBLE_DEVICES=1 python scripts/run_benchmark.py \
+  --config configs/base.yaml \
+  --dataset elliptic \
+  --processed_root "$ELLIPTIC_ROOT" \
+  --only_group main_gat oracle_gat \
+  --seeds 42 43 44 45 46 \
+  --delays delay_low delay_high \
+  --results /kaggle/working/results/elliptic_benchmark_results_gat.csv \
+  --details_dir /kaggle/working/results/runs_elliptic_gat \
+  --device cuda:0 \
+  --max_hours 2.0 &
+PID_ELL_GAT=$!
 
-sh("nvidia-smi", check=False)
-sh("nproc; free -g", check=False)
-sh([sys.executable, "-m", "pytest", "-q", "-x", "-W", "ignore::DeprecationWarning"], cwd=REPO)
+wait $PID_ELL_SAGE
+wait $PID_ELL_GAT
+echo "=== HOÀN TẤT GIAI ĐOẠN 2 (ELLIPTIC) ==="
 
-sh([sys.executable, "scripts/run_benchmark.py", "--dry_run", "--dataset", DRY_DATASET, "--processed_root", DATA_ROOT], cwd=REPO)
-# =====================================================================
-# CELL KAGGLE 5: SMOKE TEST TRÊN GPU (MODE = "smoke")
-# =====================================================================
-if MODE == "smoke":
-    targets = [(name, root) for name, root in (("ieee", IEEE_ROOT), ("elliptic", ELLIPTIC_ROOT)) if root]
-    for ds_name, ds_root in targets:
-        print(f"\n=== SMOKE TEST: {ds_name.upper()} ({ds_root}) ===")
-        shutil.rmtree(f"{REPO}/results/smoke", ignore_errors=True)
-        sh([sys.executable, "scripts/run_benchmark.py",
-            "--config", "configs/base.yaml", "--benchmark", "configs/benchmark.yaml",
-            "--dataset", ds_name, "--processed_root", ds_root, "--device", "cuda",
-            "--smoke", "--only_group", "main_sage", "--delays", "delay_high", "--seeds", "42"], cwd=REPO)
-        sh([sys.executable, "scripts/make_report.py",
-            "--results", f"{REPO}/results/smoke/benchmark_results_smoke.csv",
-            "--fig_dir", f"{WORK}/smoke_figs_{ds_name}", "--out_dir", f"{WORK}/smoke_analysis_{ds_name}"], cwd=REPO, check=False)
-    print("\nKỳ vọng: 'finished: ok=4 failed=0' cho mỗi dataset. Nếu OK, đổi MODE = 'benchmark' ở cell 0.")
-# =====================================================================
-# CELL KAGGLE 6: PROFILE THỜI GIAN / VRAM (MODE = "profile")
-# =====================================================================
-if MODE == "profile":
-    os.makedirs(f"{WORK}/profile", exist_ok=True)
-    for bb in ("sage", "gat"):
-        sh([sys.executable, "scripts/profile_epoch.py", "--processed_dir", f"{DATA_ROOT}/delay_high",
-            "--device", "cuda", "--backbone", bb, "--use_temporal", "true", "--lp", "true",
-            "--loss", "tw_nndf", "--max_batches", "60", "--runs", "60", "120",
-            "--weekly_gpu_hours", str(WEEKLY_GPU_HOURS), "--out", f"{WORK}/profile/epoch_{bb}.json"], cwd=REPO)
-# =====================================================================
-# CELL KAGGLE 7: BENCHMARK THẬT (MODE = "benchmark") - ELLIPTIC & IEEE-CIS
-# =====================================================================
-if MODE == "benchmark":
-    import torch
-    batches = ["sage", "gat"] if BATCH == "both_parallel" else [BATCH]
-    need = len(batches)
-    assert torch.cuda.device_count() >= need, (
-        f"BATCH={BATCH} cần {need} GPU nhưng chỉ thấy {torch.cuda.device_count()}."
-    )
-    os.makedirs(f"{WORK}/results", exist_ok=True)
+%%bash
+# ================================================================================================
+# CELL 3: XUẤT BÁO CÁO LATEX, BIỂU ĐỒ & ĐÓNG GÓI /kaggle/working/results_final.zip
+# ================================================================================================
+set -euo pipefail
 
-    ds_choice = globals().get("DATASET", "all")
-    ds_plan = []
-    if ds_choice in ("elliptic", "all") and ELLIPTIC_ROOT:
-        ds_plan.append(("elliptic", ELLIPTIC_ROOT, ["delay_low", "delay_high"]))
-    if ds_choice in ("ieee", "all") and IEEE_ROOT:
-        ds_plan.append(("ieee", IEEE_ROOT, ["delay_low", "delay_high", "delay_very_high"]))
-    assert ds_plan, "Không có dataset hợp lệ nào để chạy!"
+echo "=== KIỂM TRA SỐ DÒNG KẾT QUẢ TRONG CÁC FILE CSV ==="
+python - << 'EOF'
+import pandas as pd
+from pathlib import Path
 
-    t_session_start = time.time()
+for name in [
+    "ieee_benchmark_results_sage.csv",
+    "ieee_benchmark_results_gat.csv",
+    "elliptic_benchmark_results_sage.csv",
+    "elliptic_benchmark_results_gat.csv",
+]:
+    p = Path("/kaggle/working/results") / name
+    assert p.exists(), f"Thiếu file {p}"
+    df = pd.read_csv(p)
+    ok = (df["status"] == "ok").sum()
+    print(f"{name}: total={len(df)} | ok={ok} | failed={(df['status'] != 'ok').sum()}")
+EOF
 
-    for ds_name, ds_root, ds_delays in ds_plan:
-        elapsed_h = (time.time() - t_session_start) / 3600.0
-        rem_hours = max(0.5, MAX_HOURS - elapsed_h)
-        print(f"\n{'='*65}\n[DATASET: {ds_name.upper()}] root={ds_root} | delays={ds_delays} | quỹ giờ còn lại={rem_hours:.2f}h\n{'='*65}", flush=True)
+echo "=== XUẤT BÁO CÁO IEEE-CIS ==="
+python scripts/make_report.py \
+  --results /kaggle/working/results/ieee_benchmark_results_sage.csv /kaggle/working/results/ieee_benchmark_results_gat.csv \
+  --dataset ieee \
+  --fig_dir /kaggle/working/results/figures_ieee \
+  --out_dir /kaggle/working/results/analysis_ieee \
+  --bundle_zip /kaggle/working/results/results_ieee_final.zip
 
-        procs = []
-        for gpu, bb in enumerate(batches):
-            env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), PYTHONUNBUFFERED="1")
-            res_name = f"{ds_name}_{RESULT_NAMES[bb]}"
-            out_csv = f"{WORK}/results/{res_name}"
-            log_path = f"{WORK}/results/bench_{ds_name}_{bb}.log"
-            log = open(log_path, "a")
+echo "=== XUẤT BÁO CÁO ELLIPTIC ==="
+python scripts/make_report.py \
+  --results /kaggle/working/results/elliptic_benchmark_results_sage.csv /kaggle/working/results/elliptic_benchmark_results_gat.csv \
+  --dataset elliptic \
+  --fig_dir /kaggle/working/results/figures_elliptic \
+  --out_dir /kaggle/working/results/analysis_elliptic \
+  --bundle_zip /kaggle/working/results/results_elliptic_final.zip
 
-            cmd = [
-                sys.executable, "-u", "scripts/run_benchmark.py",
-                "--config", "configs/base.yaml",
-                "--benchmark", "configs/benchmark.yaml",
-                "--dataset", ds_name,
-                "--processed_root", ds_root,
-                "--delays", *ds_delays,
-                "--results", out_csv,
-                "--details_dir", f"{WORK}/results/runs_{ds_name}_{bb}",
-                "--device", "cuda",
-                "--only_group", *GROUPS[bb],
-                "--max_hours", f"{rem_hours:.2f}",
-                "--assume_run_minutes", str(ASSUME_RUN_MINUTES),
-            ]
-            prev = glob.glob(f"/kaggle/input/**/{res_name}", recursive=True)
-            if prev:
-                cmd += ["--seed_results", max(prev, key=os.path.getsize)]
-
-            print(f"[launch] {ds_name}/{bb} -> GPU{gpu} | groups={GROUPS[bb]} | seed_results={'yes' if prev else 'no'}", flush=True)
-            procs.append((bb, log_path, out_csv, subprocess.Popen(cmd, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT, text=True), log))
-
-        while any(p.poll() is None for _, _, _, p, _ in procs):
-            time.sleep(600)
-            sh("free -g | head -2", check=False, echo=False)
-            for bb, lp, _, _, _ in procs:
-                sh(f"tail -n 2 {lp}", check=False, echo=False)
-
-        expected_runs = len(ds_delays) * 5 * len(bench["seeds"])
-        for bb, lp, out_csv, p, log in procs:
-            log.close()
-            print(f"[done] {ds_name}/{bb} exit code = {p.returncode}")
-            sh(f"tail -n 15 {lp}", check=False, echo=False)
-            if Path(out_csv).exists():
-                rows = list(csv.DictReader(open(out_csv, newline="", encoding="utf-8")))
-                print(f"  {Path(out_csv).name}: ok={sum(r['status'] == 'ok' for r in rows)} failed={sum(r['status'] == 'failed' for r in rows)} / {expected_runs}")
-        if any(p.returncode for _, _, _, p, _ in procs):
-            print(f"[WARN] {ds_name}: có worker thoát mã khác 0. Kiểm tra log phía trên.")
-# =====================================================================
-# CELL KAGGLE 7B: ABLATION NO-CAP (MODE = "ablation")
-# =====================================================================
-if MODE == "ablation":
-    assert IEEE_NOCAP_ROOT, "Không tìm thấy IEEE-CIS/processed_nocap!"
-    sh([
-        sys.executable, "-u", "scripts/run_benchmark.py",
-        "--config", "configs/base.yaml",
-        "--benchmark", "configs/benchmark.yaml",
-        "--dataset", "ieee",
-        "--processed_root", IEEE_NOCAP_ROOT,
-        "--only_group", "ablation_nocap",
-        "--results", f"{WORK}/results/ieee_ablation_nocap.csv",
-        "--details_dir", f"{WORK}/results/runs_ieee_ablation_nocap",
-        "--device", "cuda",
-        "--max_hours", str(MAX_HOURS),
-    ], cwd=REPO)
-# =====================================================================
-# CELL KAGGLE 8: REPORT + XUẤT FILE KẾT QUẢ RIÊNG TỪNG DATASET
-# =====================================================================
-all_csvs = []
-for ds_name in ("elliptic", "ieee"):
-    ds_files = sorted(glob.glob(f"{WORK}/results/{ds_name}_*.csv"))
-    print(f"\n[{ds_name.upper()}] CSV kết quả:", ds_files or "chưa có")
-    if ds_files:
-        all_csvs.extend(ds_files)
-        sh([
-            sys.executable, "scripts/make_report.py",
-            "--results", *ds_files,
-            "--fig_dir", f"{WORK}/figures_{ds_name}",
-            "--out_dir", f"{WORK}/analysis_{ds_name}",
-        ], cwd=REPO, check=False)
-        for f in ds_files:
-            shutil.copy(f, f"{WORK}/{Path(f).name}")
-
-if all_csvs:
-    shutil.make_archive(f"{WORK}/results_all_datasets", "zip", f"{WORK}/results")
-    print("\nHOÀN TẤT! Đã tạo:", [Path(f).name for f in all_csvs], "+ results_all_datasets.zip")
+echo "=== ĐÓNG GÓI TOÀN BỘ VÀO /kaggle/working/results_final.zip ==="
+cd /kaggle/working
+zip -rq /kaggle/working/results_final.zip results/
+ls -lh /kaggle/working/results_final.zip
+echo "=== HOÀN TẤT TOÀN BỘ! Tải file tại /kaggle/working/results_final.zip ==="

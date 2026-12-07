@@ -96,8 +96,8 @@ class TrainConfig:
             raise ValueError("need epochs >= 1 and 0 <= warmup_epochs < epochs.")
         if self.nnpu_warmup_epochs < 0:
             raise ValueError("nnpu_warmup_epochs must be >= 0.")
-        if self.oracle and self.patience < 10:
-            self.patience = 10
+        if self.oracle and self.patience < 15:
+            self.patience = 15
 
     @classmethod
     def from_cfg(cls, cfg: Mapping[str, Any], **overrides: Any) -> "TrainConfig":
@@ -158,17 +158,23 @@ def build_training_loss(
         else float(meta["config"]["delay"]["maturity_window_days"])
     )
 
-    in_u = (full.pnu == PNU_CODES["U"]) & full.in_train_view
-    in_u_known = in_u & ((full.y_true == 0) | (full.y_true == 1))
+    known_mask = (
+        ((full.y_true == 0) | (full.y_true == 1))
+        if hasattr(full, "y_true")
+        else torch.ones_like(full.in_train_view, dtype=torch.bool)
+    )
+    eff_view = full.in_train_view.bool() & known_mask
+    in_u = (full.pnu == PNU_CODES["U"]) & eff_view
+    in_u_known = in_u & ((full.y_true == 0) | (full.y_true == 1)) if hasattr(full, "y_true") else torch.zeros_like(in_u)
     age_all = compute_age_days(full.time, label_cut)
-    amt_view = full.amount[full.in_train_view].float()
+    amt_view = full.amount[eff_view].float()
 
     info: dict[str, Any] = {
         "loss": cfg.loss,
         "oracle": False,
         "maturity_window_days": window,
-        "n_P": int((full.pnu == PNU_CODES["P"]).sum()),
-        "n_N": int((full.pnu == PNU_CODES["N"]).sum()),
+        "n_P": int((eff_view & (full.pnu == PNU_CODES["P"])).sum()),
+        "n_N": int((eff_view & (full.pnu == PNU_CODES["N"])).sum()),
         "n_U": int(in_u.sum()),
         # Diagnostic only; y_true is never passed to a loss. Filter out -1 (unknown).
         "diag_true_fraud_rate_in_U": (
@@ -269,17 +275,17 @@ def build_training_loss(
             full.y_obs,
             age_all,
             window,
-            full.in_train_view,
+            eff_view,
         )
         # est = P/(P+N) in mature region only (~0.034).  For the nnPU term we
         # need pi_U (fraud rate *inside* U), which is much lower (~0.014).
         # Use adjusted_population_prior to get a population-level estimate that
         # accounts for hidden fraud in U, then convert to pi_U.
         est_pop = adjusted_population_prior(
-            full.y_obs, full.pnu, age_all, window, full.in_train_view,
+            full.y_obs, full.pnu, age_all, window, eff_view,
         )
         n_p_young, n_u_young = young_counts(
-            full.pnu, age_all, window, full.in_train_view,
+            full.pnu, age_all, window, eff_view,
         )
         if n_u_young > 0:
             prior_auto = unlabeled_prior(est_pop, n_p_young, n_u_young)
@@ -297,7 +303,7 @@ def build_training_loss(
                 full.y_obs,
                 age_all,
                 window,
-                in_train_view=full.in_train_view,
+                in_train_view=eff_view,
                 span_days=span_days,
                 n_windows=n_windows,
             )
@@ -311,10 +317,10 @@ def build_training_loss(
                 # sw.prior = P/(P+N) in mature ≈ 0.034 — OVERESTIMATES the
                 # population fraud rate.  Use the adjusted estimator instead.
                 pi_pop = adjusted_population_prior(
-                    full.y_obs, full.pnu, age_all, window, full.in_train_view,
+                    full.y_obs, full.pnu, age_all, window, eff_view,
                 )
                 n_p, n_u = young_counts(
-                    full.pnu, age_all, window, full.in_train_view,
+                    full.pnu, age_all, window, eff_view,
                 )
                 if n_u > 0:
                     prior_auto = unlabeled_prior(pi_pop, n_p, n_u)
@@ -337,7 +343,7 @@ def build_training_loss(
                     full.pnu,
                     age_all,
                     window,
-                    full.in_train_view,
+                    eff_view,
                 )
                 # Use sliding_window_prior on the maturity-masked subset (age >= W),
                 # then derive pi_U via unlabeled_prior (and refine with calibrated_prior per epoch).
@@ -365,7 +371,7 @@ def build_training_loss(
                 full.pnu,
                 age_all,
                 window,
-                in_train_view=full.in_train_view,
+                in_train_view=eff_view,
                 span_days=span_days,
                 n_windows=n_windows,
                 y_true=getattr(full, "y_true", None),
@@ -564,6 +570,11 @@ class Trainer:
         else:
             param_groups = [{"params": list(self.model.parameters()), "lr": cfg.lr, "initial_lr": cfg.lr}]
         self.opt = torch.optim.Adam(param_groups, weight_decay=cfg.weight_decay)
+        self.oracle_scheduler = (
+            torch.optim.lr_scheduler.ReduceLROnPlateau(self.opt, mode="max", factor=0.5, patience=4)
+            if cfg.oracle
+            else None
+        )
         n = len(train_ds)
         self.steps_per_epoch = n if cfg.max_train_batches is None else min(n, cfg.max_train_batches)
         self.warmup_steps = cfg.warmup_epochs * self.steps_per_epoch
@@ -624,8 +635,9 @@ class Trainer:
                 break
             batch = batch.to(dev)
             wf = warmup_factor(self.global_step, self.warmup_steps)
+            post_warmup_scale = 0.3 if (self._is_nndf and cfg.nnpu_warmup_epochs > 0 and epoch > cfg.nnpu_warmup_epochs) else 1.0
             for g in self.opt.param_groups:
-                g["lr"] = g.get("initial_lr", cfg.lr) * wf
+                g["lr"] = g.get("initial_lr", cfg.lr) * wf * post_warmup_scale
             self.global_step += 1
 
             loss, _ = compute_batch_loss(
@@ -738,10 +750,14 @@ class Trainer:
     # ---- full training run ---------------------------------------------------- #
     def fit(self) -> dict[str, Any]:
         cfg = self.cfg
+        nndf_post_warmup = self._is_nndf and cfg.nnpu_warmup_epochs > 0
+        start_ep = (cfg.nnpu_warmup_epochs + 1) if nndf_post_warmup else (max(cfg.warmup_epochs, cfg.nnpu_warmup_epochs) + 1)
         stopper = EarlyStopper(
-            cfg.patience, cfg.min_delta, start_epoch=max(cfg.warmup_epochs, cfg.nnpu_warmup_epochs) + 1
+            cfg.patience, cfg.min_delta, start_epoch=start_ep, ignore_before_start=nndf_post_warmup
         )
         best_state: dict[str, torch.Tensor] | None = None
+        warmup_best_val: float | None = None
+        warned_warmup = False
         history: list[dict[str, float]] = []
         stopped_early = False
         reset_peak_memory(self.device)
@@ -760,7 +776,20 @@ class Trainer:
                         if cal.last_raw_temperature is not None:
                             tr["calib_T_raw"] = float(cal.last_raw_temperature)  # pre-clamp value
             va, _ = self.evaluate(self.val_ds)
-            improved = stopper.update(va[cfg.monitor], epoch)
+            if self.oracle_scheduler is not None and math.isfinite(va[cfg.monitor]):
+                self.oracle_scheduler.step(va[cfg.monitor])
+            if nndf_post_warmup and epoch <= cfg.nnpu_warmup_epochs:
+                if math.isfinite(va[cfg.monitor]) and (warmup_best_val is None or va[cfg.monitor] > warmup_best_val):
+                    warmup_best_val = float(va[cfg.monitor])
+                improved = False
+            else:
+                if nndf_post_warmup and not warned_warmup and warmup_best_val is not None and va[cfg.monitor] < warmup_best_val:
+                    self.log(
+                        f"[TW-nnDF] WARNING: val_{cfg.monitor}={va[cfg.monitor]:.4f} at post-warmup epoch {epoch} "
+                        f"< warmup best ({warmup_best_val:.4f}); checkpointing only post-warmup epochs."
+                    )
+                    warned_warmup = True
+                improved = stopper.update(va[cfg.monitor], epoch)
             if improved:
                 best_state = {k: v.detach().cpu().clone() for k, v in self.model.state_dict().items()}
                 if cfg.save_dir:

@@ -224,7 +224,7 @@ def assign_pnu_masks(
     det = df[detection_col].to_numpy(dtype=np.float64)
     y = df[target_col].to_numpy()
 
-    in_view = t < t_train
+    in_view = (t < t_train) & (y != -1)
     y_obs = ((y == 1) & in_view & (det <= t_train)).astype(np.int8)
 
     if maturity_window_days is None:

@@ -81,6 +81,7 @@ def compute_lp_features(
     maturity_window_days: float,
     negative_rule: NegativeRule = "maturity_window",
     node_id: Tensor | None = None,
+    oracle: bool = False,
 ) -> Tensor:
     """Raw LP features ``[batch_size, 4]`` (float32) for the first ``batch_size`` nodes (the seeds).
 
@@ -127,12 +128,16 @@ def compute_lp_features(
         usable = usable & (node_id[bs:] != node_id[:bs][row])
 
     # The only place where y_true is read: a label counts only if its report arrived by t_seed.
-    reported = (y_h == 1) & (det_h <= t_seed)
-    if negative_rule == "maturity_window":
-        matured = (t_seed - t_h) >= float(maturity_window_days) * SECONDS_PER_DAY  # age only
+    if oracle:
+        reported = y_h == 1
+        negative = y_h == 0
     else:
-        matured = det_h <= t_seed
-    negative = (~reported) & matured
+        reported = (y_h == 1) & (det_h <= t_seed)
+        if negative_rule == "maturity_window":
+            matured = (t_seed - t_h) >= float(maturity_window_days) * SECONDS_PER_DAY  # age only
+        else:
+            matured = det_h <= t_seed
+        negative = (~reported) & matured
 
     labeled = usable & (reported | negative)
     fraud = usable & reported
@@ -162,6 +167,7 @@ class LPFeatureTransform:
         negative_rule: NegativeRule = "maturity_window",
         log1p_counts: bool = True,
         node_type: str = TXN,
+        oracle: bool = False,
     ) -> None:
         if maturity_window_days <= 0:
             raise ValueError("maturity_window_days must be > 0.")
@@ -171,6 +177,7 @@ class LPFeatureTransform:
         self.negative_rule = negative_rule
         self.log1p_counts = log1p_counts
         self.node_type = node_type
+        self.oracle = bool(oracle)
 
     def __call__(self, batch: HeteroData) -> HeteroData:
         store = batch[self.node_type]
@@ -192,6 +199,7 @@ class LPFeatureTransform:
             maturity_window_days=self.maturity_window_days,
             negative_rule=self.negative_rule,
             node_id=store.get("n_id"),
+            oracle=self.oracle,
         )
         if self.log1p_counts:
             lp[:, :2] = torch.log1p(lp[:, :2])
@@ -225,7 +233,10 @@ class LPFeatureConfig:
 
 
 def lp_transform_from_config(
-    features_cfg: Mapping[str, Any] | None, meta: Mapping[str, Any] | None = None
+    features_cfg: Mapping[str, Any] | None,
+    meta: Mapping[str, Any] | None = None,
+    *,
+    oracle: bool = False,
 ) -> LPFeatureTransform | None:
     """Return the transform, or ``None`` when ``features.lp_features.enabled`` is false (the default)."""
     cfg = LPFeatureConfig.from_dict((features_cfg or {}).get("lp_features"))
@@ -236,7 +247,7 @@ def lp_transform_from_config(
         window = None if meta is None else meta.get("config", {}).get("delay", {}).get("maturity_window_days")
     if window is None:
         raise ValueError("LP features need maturity_window_days (set it in the config or pass meta.json).")
-    return LPFeatureTransform(float(window), cfg.negative_rule, cfg.log1p_counts)
+    return LPFeatureTransform(float(window), cfg.negative_rule, cfg.log1p_counts, oracle=oracle)
 
 
 __all__ = [

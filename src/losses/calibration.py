@@ -147,10 +147,11 @@ def young_counts(
 
 
 def unlabeled_prior_raw(pi_population: float, n_pos_young: int, n_unl_young: int) -> float:
-    """Unclipped ``(pi * (n_P + n_U) - n_P) / n_U``; can be <= 0 (diagnostic: how far the pooled prior is off)."""
+    """Clamped ``max((pi * (n_P + n_U) - n_P) / n_U, PRIOR_EPS)`` (never negative)."""
     if n_unl_young <= 0:
         raise ValueError("No unlabeled young rows: cannot convert the prior.")
-    return (pi_population * (n_pos_young + n_unl_young) - n_pos_young) / n_unl_young
+    raw_est = (pi_population * (n_pos_young + n_unl_young) - n_pos_young) / n_unl_young
+    return float(max(raw_est, PRIOR_EPS))
 
 
 def unlabeled_prior(
@@ -468,6 +469,12 @@ def estimate_mature_cohort_prior(
         else:
             raw_u = unlabeled_prior(pi_pop, n_p, n_u, eps=eps, min_prior=min_prior)
             pi_est = 0.75 * raw_u + 0.25 * min(float(sw.prior), max_prior)
+        # Clamp within safe band [0.6 * pi_mature, 1.4 * pi_mature] around mature cohort rate
+        pi_mature = float(sw.prior)
+        band_lo = max(min_prior, 0.6 * pi_mature)
+        band_hi = min(max_prior, 1.4 * pi_mature)
+        if band_lo <= band_hi:
+            pi_est = min(max(pi_est, band_lo), band_hi)
     else:
         pi_est = float(sw.prior)
     pi_clamped = float(min(max(pi_est, min_prior), max_prior))

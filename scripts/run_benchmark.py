@@ -312,6 +312,9 @@ def finalize_row(spec: RunSpec, res: Mapping[str, Any], *, wall: float, cfg_hash
         row["calib_T_floor_hits"] = hist[-1].get("calib_floor_hits")
     elif spec.loss == "tw_nndf" and not spec.oracle:
         row["nndf_prior_used_mean"] = info.get("nndf_prior_used_mean", info.get("prior"))
+        row.setdefault("nndf_negative_risk_rate", 0.0)
+        row.setdefault("nndf_ascent_rate", 0.0)
+        row.setdefault("nndf_zero_pu_rate", 0.0)
 
     return row
 
@@ -361,6 +364,7 @@ def execute(
         f"to_run={len(todo)} skipped_failed={n_skipped_failed} cfg_hash={cfg_hash} prereg={PREREG_STATUS}")
     t_start = clock()
     walls: list[float] = [float(assume_run_seconds)] if assume_run_seconds else []
+    oracle_cache: dict[tuple[str, bool, bool, int], dict[str, Any]] = {}
     n_ok = n_fail = 0
     stopped = False
     for i, spec in enumerate(todo, 1):
@@ -372,15 +376,24 @@ def execute(
         log(f"[benchmark] ({i}/{len(todo)}) {spec.run_id}")
         pdir = processed_root / spec.delay
         extra = {} if spec.prior is None else {"prior": spec.prior}
+        oracle_key = (spec.backbone, spec.use_temporal, spec.lp, spec.seed)
         t0 = clock()
         try:
-            res = run_fn(cfgs[spec.run_id], pdir, loss=spec.loss, oracle=spec.oracle, backbone=spec.backbone,
-                         use_temporal=spec.use_temporal, lp=spec.lp, seed=spec.seed, device=device,
-                         save_dir=None, max_train_batches=max_train_batches, **extra)
-            wall = clock() - t0
+            if spec.oracle and oracle_key in oracle_cache:
+                res = copy.deepcopy(oracle_cache[oracle_key])
+                res["row"]["delay"] = spec.delay
+                wall = 0.0
+                log(f"[benchmark] reusing delay-independent Oracle ceiling for {spec.run_id}")
+            else:
+                res = run_fn(cfgs[spec.run_id], pdir, loss=spec.loss, oracle=spec.oracle, backbone=spec.backbone,
+                             use_temporal=spec.use_temporal, lp=spec.lp, seed=spec.seed, device=device,
+                             save_dir=None, max_train_batches=max_train_batches, **extra)
+                wall = clock() - t0
+                if spec.oracle:
+                    oracle_cache[oracle_key] = copy.deepcopy(res)
+                walls.append(wall)
             row = finalize_row(spec, res, wall=wall, cfg_hash=cfg_hash, meta_sha=_meta_sha(pdir))
             write_json(details_dir / f"{spec.run_id}.json", res["details"])
-            walls.append(wall)
             n_ok += 1
         except KeyboardInterrupt:
             raise

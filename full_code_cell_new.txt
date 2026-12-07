@@ -1,0 +1,145 @@
+# ================================================================================================
+# CELL 0: CLONE CODE & CÀI MÔI TRƯỜNG
+# ================================================================================================
+!nvidia-smi
+
+import subprocess, sys, os
+from pathlib import Path
+
+REPO_DIR = Path("/kaggle/working/TW-PU-TGNN")
+if (REPO_DIR / ".git").exists():
+    !git -C /kaggle/working/TW-PU-TGNN pull --ff-only
+else:
+    !git clone https://github.com/nguyentrancaotri40-cmd/TW-PU-TGNN.git /kaggle/working/TW-PU-TGNN
+%cd /kaggle/working/TW-PU-TGNN
+
+!pip install -q scipy pyyaml pandas matplotlib pytest tqdm requests psutil fsspec aiohttp pyparsing
+!pip install -q --no-deps torch_geometric
+
+import torch
+assert torch.cuda.is_available(), "CUDA chưa sẵn sàng! Hãy bật GPU (T4 x2) trong Kaggle Settings."
+_tv = torch.__version__.split("+")[0]
+_cu = ("cu" + torch.version.cuda.replace(".", "")) if torch.version.cuda else "cpu"
+!pip install -q --no-deps pyg_lib -f https://data.pyg.org/whl/torch-{_tv}+{_cu}.html
+
+import torch_geometric.typing as pyg_typing
+print(f"torch={torch.__version__} | cuda={torch.version.cuda} | cuda_available={torch.cuda.is_available()} | gpu_count={torch.cuda.device_count()}")
+print(f"WITH_PYG_LIB={getattr(pyg_typing, 'WITH_PYG_LIB', False)}")
+assert getattr(pyg_typing, "WITH_PYG_LIB", False), "pyg_lib chưa kích hoạt được!"
+
+%%bash
+set -e
+
+DATA_INPUT="/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data"
+IEEE_ROOT="$DATA_INPUT/IEEE-CIS/processed_cap2000"
+mkdir -p results  # Đảm bảo thư mục tồn tại
+
+echo "=== 1a. Sweep lambda trên Validation (seed=42, delay_high, SAGE) ==="
+python scripts/run_benchmark.py \
+  --config configs/base.yaml \
+  --dataset ieee \
+  --processed_root "$IEEE_ROOT" \
+  --only_group sweep_lambda \
+  --results results/sweep_lambda_s42.csv \
+  --details_dir results/runs_sweep \
+  --device cuda:0
+
+echo "=== 1b. Chạy thử 1 seed (seed=42) cả 5 phương pháp trên IEEE_SAGE (delay_high & delay_very_high) ==="
+python scripts/run_benchmark.py \
+  --config configs/base.yaml \
+  --dataset ieee \
+  --processed_root "$IEEE_ROOT" \
+  --only_group main_sage oracle_sage \
+  --delays delay_high delay_very_high \
+  --seeds 42 \
+  --results results/sanity_ieee_sage_s42.csv \
+  --details_dir results/runs_sanity \
+  --device cuda:0
+
+echo "=== 1c. In kết quả Sanity Check ==="
+python - << 'EOF'
+import pandas as pd
+df = pd.read_csv("results/sanity_ieee_sage_s42.csv")
+cols = [c for c in ["delay", "method", "test_pr_auc", "test_recall_at_fpr", "test_efl_ratio", "nndf_prior_used_mean", "nndf_negative_risk_rate", "best_epoch"] if c in df.columns]
+print("\n=== KẾT QUẢ SANITY CHECK SEED=42 ===")
+print(df[cols].to_string(index=False))
+EOF
+
+%%bash
+set -e
+
+DATA_INPUT="/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data"
+IEEE_ROOT="$DATA_INPUT/IEEE-CIS/processed_cap2000"
+ELLIPTIC_ROOT="$DATA_INPUT/Elliptic/processed"
+mkdir -p results
+
+echo "=== GIAI ĐOẠN 1: CHẠY SONG SONG IEEE-CIS (GPU 0 = SAGE | GPU 1 = GAT) ==="
+CUDA_VISIBLE_DEVICES=0 python scripts/run_benchmark.py \
+  --config configs/base.yaml \
+  --dataset ieee \
+  --processed_root "$IEEE_ROOT" \
+  --only_group main_sage oracle_sage \
+  --results results/ieee_benchmark_results_sage.csv \
+  --details_dir results/runs_ieee_sage \
+  --device cuda:0 \
+  --max_hours 9.5 &
+PID_IEEE_SAGE=$!
+
+CUDA_VISIBLE_DEVICES=1 python scripts/run_benchmark.py \
+  --config configs/base.yaml \
+  --dataset ieee \
+  --processed_root "$IEEE_ROOT" \
+  --only_group main_gat oracle_gat \
+  --results results/ieee_benchmark_results_gat.csv \
+  --details_dir results/runs_ieee_gat \
+  --device cuda:0 \
+  --max_hours 9.5 &
+PID_IEEE_GAT=$!
+
+wait $PID_IEEE_SAGE $PID_IEEE_GAT
+
+echo "=== GIAI ĐOẠN 2: CHẠY SONG SONG ELLIPTIC (GPU 0 = SAGE | GPU 1 = GAT) ==="
+CUDA_VISIBLE_DEVICES=0 python scripts/run_benchmark.py \
+  --config configs/base.yaml \
+  --dataset elliptic \
+  --processed_root "$ELLIPTIC_ROOT" \
+  --only_group main_sage oracle_sage \
+  --results results/elliptic_benchmark_results_sage.csv \
+  --details_dir results/runs_elliptic_sage \
+  --device cuda:0 \
+  --max_hours 1.5 &
+PID_ELL_SAGE=$!
+
+CUDA_VISIBLE_DEVICES=1 python scripts/run_benchmark.py \
+  --config configs/base.yaml \
+  --dataset elliptic \
+  --processed_root "$ELLIPTIC_ROOT" \
+  --only_group main_gat oracle_gat \
+  --results results/elliptic_benchmark_results_gat.csv \
+  --details_dir results/runs_elliptic_gat \
+  --device cuda:0 \
+  --max_hours 1.5 &
+PID_ELL_GAT=$!
+
+wait $PID_ELL_SAGE $PID_ELL_GAT
+
+echo "=== GIAI ĐOẠN 3: XUẤT BÁO CÁO LATEX & ĐÓNG GÓI RESULTS_FINAL.ZIP ==="
+python scripts/make_report.py \
+  --results results/ieee_benchmark_results_sage.csv results/ieee_benchmark_results_gat.csv \
+  --dataset ieee \
+  --fig_dir results/figures_ieee \
+  --out_dir results/analysis_ieee \
+  --details_dir results/runs_ieee_sage results/runs_ieee_gat \
+  --bundle_zip results/results_ieee_final.zip
+
+python scripts/make_report.py \
+  --results results/elliptic_benchmark_results_sage.csv results/elliptic_benchmark_results_gat.csv \
+  --dataset elliptic \
+  --fig_dir results/figures_elliptic \
+  --out_dir results/analysis_elliptic \
+  --details_dir results/runs_elliptic_sage results/runs_elliptic_gat \
+  --bundle_zip results/results_elliptic_final.zip
+
+zip -r /kaggle/working/results_final.zip results/
+echo "=== HOÀN TẤT TOÀN BỘ! Tải file tại /kaggle/working/results_final.zip ==="
+

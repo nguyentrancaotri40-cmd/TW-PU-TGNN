@@ -129,7 +129,7 @@ loss:
     - U
     mode: nnpu
     beta: 0.0
-    gamma: 1.0
+    gamma: 0.5
     lambda_pu: 0.3
     prior_mode: sliding_unlabeled
     prior_span_days: 14

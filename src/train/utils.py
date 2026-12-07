@@ -47,13 +47,18 @@ def load_config(base_path: str | Path, delay_path: str | Path | None = None) -> 
 # Reproducibility / device / timing
 # --------------------------------------------------------------------------- #
 def set_seed(seed: int) -> None:
-    """Seed python, numpy and torch. GPU scatter ops are NOT bit-reproducible, and whether the pyg-lib
-    sampler honours ``torch.manual_seed`` was not verified (KHÔNG CHẮC): expect seed-to-seed variance."""
+    """Seed python, numpy, torch and enable deterministic algorithms where possible."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    try:
+        torch.use_deterministic_algorithms(True, warn_only=True)
+    except Exception:  # noqa: BLE001 - older PyTorch builds
+        pass
 
 
 def get_device(name: str = "auto") -> torch.device:
@@ -126,18 +131,27 @@ class EarlyStopper:
     epoch only counts towards ``patience`` from ``start_epoch`` on. NaN/inf never counts as improvement.
     """
 
-    def __init__(self, patience: int, min_delta: float = 0.0, start_epoch: int = 1) -> None:
+    def __init__(
+        self,
+        patience: int,
+        min_delta: float = 0.0,
+        start_epoch: int = 1,
+        ignore_before_start: bool = False,
+    ) -> None:
         if patience < 1:
             raise ValueError("patience must be >= 1.")
         self.patience = patience
         self.min_delta = float(min_delta)
         self.start_epoch = start_epoch
+        self.ignore_before_start = bool(ignore_before_start)
         self.best: float | None = None
         self.best_epoch = 0
         self.bad_epochs = 0
 
     def update(self, value: float | None, epoch: int) -> bool:
         """Record the epoch's metric; return True if it is a new best."""
+        if self.ignore_before_start and epoch < self.start_epoch:
+            return False
         finite = value is not None and math.isfinite(value)
         improved = finite and (self.best is None or value > self.best + self.min_delta)
         if improved:

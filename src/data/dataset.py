@@ -158,7 +158,7 @@ def load_phase_datasets(
     expose ``y_true`` for evaluation.
     """
     root = Path(processed_dir)
-    lp = lp_transform_from_config(features_cfg, read_meta(root))  # None unless enabled
+    lp = lp_transform_from_config(features_cfg, read_meta(root), oracle=expose_train_true_labels)  # None unless enabled
     common = dict(
         num_neighbors=list(sampler_cfg["num_neighbors"]),
         strict_time=bool(sampler_cfg.get("strict_time", False)),

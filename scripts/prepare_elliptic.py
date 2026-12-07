@@ -190,11 +190,8 @@ def _build_phase_graph(
     g[TXN].time = txn_all.time[keep_idx].clone()
     g[TXN].split = torch.from_numpy(split_all[keep_idx])
     y_phase = txn_all.y_true[keep_idx]
-    if code > 0:
-        # Val/Test: only seed labeled nodes (0 or 1); unknown (-1) nodes remain in graph as neighbor context.
-        g[TXN].seed_mask = torch.from_numpy(split_all[keep_idx] == code) & ((y_phase == 0) | (y_phase == 1))
-    else:
-        g[TXN].seed_mask = torch.from_numpy(split_all[keep_idx] == code)
+    # All phases: only seed labeled nodes (0 or 1); unknown (-1) nodes remain in graph as neighbor context.
+    g[TXN].seed_mask = torch.from_numpy(split_all[keep_idx] == code) & ((y_phase == 0) | (y_phase == 1))
     g[TXN].tid = txn_all.tid[keep_idx].clone()
     g[TXN].amount = txn_all.amount[keep_idx].clone()
     g[TXN].y_true = y_phase.clone()
@@ -290,6 +287,7 @@ def main() -> None:
         if nt != TXN
     }
 
+    expected_n_fraud_true: int | None = None
     for regime in args.regimes:
         if regime not in delays_cfg:
             raise KeyError(f"Delay regime '{regime}' not found in config/defaults.")
@@ -310,6 +308,12 @@ def main() -> None:
         df_delayed = simulate_delay(base_df, t_train, mode=delay_cfg["mode"], params=params)
         df_pnu = assign_pnu_masks(df_delayed, t_train, maturity_window_days=delay_cfg.get("maturity_window_days"))
         diag = pnu_diagnostics(df_pnu)
+        if expected_n_fraud_true is None:
+            expected_n_fraud_true = int(diag["n_fraud_true"])
+        else:
+            assert int(diag["n_fraud_true"]) == expected_n_fraud_true, (
+                f"Invariant violated: n_fraud_true={diag['n_fraud_true']} in {regime} != {expected_n_fraud_true}"
+            )
 
         print(f"[3/4] Regime={regime} (W={delay_cfg.get('maturity_window_days')}d): "
               f"Train P={diag['n_P']:,}, N={diag['n_N']:,}, U={diag['n_U']:,} "
