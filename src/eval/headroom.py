@@ -51,13 +51,12 @@ def compute_headroom(
         naive_vals = df.loc[sub_delay & is_naive, metric].dropna()
         oracle_vals = df.loc[sub_delay & is_oracle, metric].dropna()
 
-        mean_naive = float(naive_vals.mean()) if not naive_vals.empty else float("nan")
-        mean_oracle = float(oracle_vals.mean()) if not oracle_vals.empty else float("nan")
-        headroom = (
-            mean_oracle - mean_naive
-            if not naive_vals.empty and not oracle_vals.empty
-            else float("nan")
-        )
+        if naive_vals.empty or oracle_vals.empty:
+            continue
+
+        mean_naive = float(naive_vals.mean())
+        mean_oracle = float(oracle_vals.mean())
+        headroom = mean_oracle - mean_naive
         out[str(delay)] = {
             "naive": mean_naive,
             "oracle": mean_oracle,

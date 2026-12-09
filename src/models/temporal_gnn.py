@@ -105,8 +105,13 @@ class ModularTemporalGNN(nn.Module):
 
         # --- input projections -------------------------------------------------------------
         self.txn_in = nn.Sequential(nn.Linear(in_dim, hidden_dim), nn.ReLU(), nn.Dropout(dropout))
+        # Elliptic homogeneous-graph adapter creates one 'peer' node per transaction;
+        # collapse 'peer' to a single shared embedding to avoid per-transaction overfitting.
         self.ent_emb = nn.ModuleDict(
-            {e: nn.Embedding(max(int(n), 1), entity_embedding_dim) for e, n in entity_vocab_sizes.items()}
+            {
+                e: nn.Embedding(1 if e == "peer" else max(int(n), 1), entity_embedding_dim)
+                for e, n in entity_vocab_sizes.items()
+            }
         )
         for emb in self.ent_emb.values():
             nn.init.normal_(emb.weight, std=0.01)  # never-trained ids stay ~0 ("unknown entity")
@@ -156,7 +161,8 @@ class ModularTemporalGNN(nn.Module):
         h: dict[str, Tensor] = {TXN: self.txn_in(store.x)}
         for e in self.entity_names:
             if e in batch.node_types:  # a type can be absent if it had no edges in this phase
-                h[e] = self.ent_proj[e](self.ent_emb[e](batch[e].node_id))
+                nid = torch.zeros_like(batch[e].node_id) if e == "peer" else batch[e].node_id
+                h[e] = self.ent_proj[e](self.ent_emb[e](nid))
         h_txn0 = h[TXN]  # input projection of every sampled transaction (history + seeds)
 
         present = set(batch.edge_types)

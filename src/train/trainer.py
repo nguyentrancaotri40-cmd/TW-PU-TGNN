@@ -81,6 +81,7 @@ class TrainConfig:
     device: str = "auto"
     fpr: float = 0.01
     review_cost: float = 0.0
+    use_delayed_val: bool = False        # True: validation uses y_obs (delayed labels) for early stopping
     prior: float | None = None           # tw_nndf: None -> estimated from validation set (or mature train fallback)
     maturity_window_days: float | None = None  # optional override for maturity threshold W (tau)
     loss_params: dict[str, Any] = field(default_factory=dict)
@@ -123,6 +124,7 @@ class TrainConfig:
             seed=int(cfg.get("seed", 42)),
             fpr=float(e.get("fpr", 0.01)),
             review_cost=float(e.get("review_cost", 0.0)),
+            use_delayed_val=bool(t.get("use_delayed_val", False)),
             maturity_window_days=None if mat_w_raw is None else float(mat_w_raw),
         )
         kw.update({k: v for k, v in overrides.items() if v is not None or k in ("prior", "save_dir", "max_train_batches", "lr_nnpu_head", "maturity_window_days")})
@@ -535,21 +537,29 @@ def compute_batch_loss(
 
 
 @torch.no_grad()
-def predict(model: nn.Module, ds: Any, device: torch.device, max_batches: int | None = None) -> dict[str, np.ndarray]:
-    """Logits and evaluation fields for every seed of ``ds`` (needs ``y_true`` and ``amount`` in the batches)."""
+def predict(
+    model: nn.Module,
+    ds: Any,
+    device: torch.device,
+    max_batches: int | None = None,
+    *,
+    use_delayed_labels: bool = False,
+) -> dict[str, np.ndarray]:
+    """Logits and evaluation fields for every seed of ``ds`` (needs ``y_true`` or ``y_obs`` and ``amount``)."""
     was_training = model.training
     model.eval()
     scores, ys, amounts = [], [], []
+    label_key = "y_obs" if use_delayed_labels else "y_true"
     try:
         for i, batch in enumerate(ds):
             if max_batches is not None and i >= max_batches:
                 break
             batch = batch.to(device)
             labels = seed_labels(batch)
-            if "y_true" not in labels or "amount" not in labels:
-                raise KeyError("Evaluation needs y_true and amount in the batches (expose_true_labels=True).")
+            if label_key not in labels or "amount" not in labels:
+                raise KeyError(f"Evaluation needs {label_key} and amount in the batches.")
             scores.append(model(batch).detach().float().cpu().numpy())
-            ys.append(labels["y_true"].cpu().numpy())
+            ys.append(labels[label_key].cpu().numpy())
             amounts.append(labels["amount"].cpu().numpy().astype(np.float64))
     finally:
         model.train(was_training)
@@ -726,8 +736,14 @@ class Trainer:
         return out
 
     # ---- evaluation ---------------------------------------------------------- #
-    def evaluate(self, ds: Any) -> tuple[dict[str, float], dict[str, np.ndarray]]:
-        out = predict(self.model, ds, self.device)
+    def evaluate(
+        self,
+        ds: Any,
+        *,
+        use_delayed_labels: bool | None = None,
+    ) -> tuple[dict[str, float], dict[str, np.ndarray]]:
+        delayed = self.cfg.use_delayed_val if use_delayed_labels is None else bool(use_delayed_labels)
+        out = predict(self.model, ds, self.device, use_delayed_labels=delayed)
         return M.summarize_scores(out["y_true"], out["scores"], fpr=self.cfg.fpr), out
 
     def evaluate_test(
@@ -881,6 +897,7 @@ def run_one(
     lr_nnpu_head: float | None = None,
     nnpu_warmup_epochs: int | None = None,
     maturity_window_days: float | None = None,
+    use_delayed_val: bool | None = None,
     device: str = "auto",
     save_dir: str | None = None,
     max_train_batches: int | None = None,
@@ -894,6 +911,7 @@ def run_one(
         max_train_batches=max_train_batches, prior=prior,
         lr_nnpu_head=lr_nnpu_head,
         maturity_window_days=maturity_window_days,
+        use_delayed_val=use_delayed_val,
         **({} if nnpu_warmup_epochs is None else {"nnpu_warmup_epochs": nnpu_warmup_epochs}),
         **({} if seed is None else {"seed": seed}),
     )

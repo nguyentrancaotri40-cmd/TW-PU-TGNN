@@ -1,5 +1,5 @@
 # ================================================================================================
-# CELL 0 (Python): CLONE CODE, CÀI MÔI TRƯỜNG, KIỂM TRA GPU/DATA & CHẠY PYTEST
+# CELL 0: CLONE CODE, CÀI MÔI TRƯỜNG, KIỂM TRA GPU/DATA & CHẠY PYTEST
 # ================================================================================================
 !nvidia-smi
 
@@ -14,7 +14,7 @@ else:
     !git clone https://github.com/nguyentrancaotri40-cmd/TW-PU-TGNN.git /kaggle/working/TW-PU-TGNN
 %cd /kaggle/working/TW-PU-TGNN
 
-!pip install -q scipy pyyaml pandas matplotlib pytest tqdm requests psutil fsspec aiohttp pyparsing
+!pip install -q scipy pyyaml pandas matplotlib pytest tqdm requests psutil fsspec aiohttp pyparsing xgboost lightgbm
 !pip install -q --no-deps torch_geometric
 
 import torch
@@ -45,33 +45,147 @@ print("pytest -q PASS 100%!")
 
 
 # ================================================================================================
-# CELL 1 (Bash): CHẠY FULL THỰC NGHIỆM TRÊN 2 GPU (CHẠY MỚI 100%, KHÔNG RESUME)
+# CELL 1: CHẠY ORACLE & NAIVE_BCE IEEE-CIS (ĐỂ ĐO HEADROOM)
 # ================================================================================================
-%%bash
-set -euo pipefail
+import subprocess
 
+subprocess.run(["bash", "-euo", "pipefail", "-c", r"""
+cd /kaggle/working/TW-PU-TGNN
+
+DATA_INPUT="/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data"
+IEEE_ROOT="$DATA_INPUT/IEEE-CIS/processed_cap2000"
+mkdir -p /kaggle/working/results
+
+echo "=== CHẠY ORACLE & NAIVE_BCE TRÊN IEEE-CIS (5 SEEDS) ==="
+CUDA_VISIBLE_DEVICES=0 python scripts/run_benchmark.py \
+  --config configs/base.yaml \
+  --dataset ieee \
+  --processed_root "$IEEE_ROOT" \
+  --only_group main_sage oracle_sage \
+  --only_methods naive_bce oracle \
+  --seeds 42 43 44 45 46 \
+  --results /kaggle/working/results/ieee_oracle_sage.csv \
+  --details_dir /kaggle/working/results/runs_ieee_oracle_sage \
+  --device cuda:0 \
+  --max_hours 4.0 &
+PID_S=$!
+
+CUDA_VISIBLE_DEVICES=1 python scripts/run_benchmark.py \
+  --config configs/base.yaml \
+  --dataset ieee \
+  --processed_root "$IEEE_ROOT" \
+  --only_group main_gat oracle_gat \
+  --only_methods naive_bce oracle \
+  --seeds 42 43 44 45 46 \
+  --results /kaggle/working/results/ieee_oracle_gat.csv \
+  --details_dir /kaggle/working/results/runs_ieee_oracle_gat \
+  --device cuda:0 \
+  --max_hours 4.0 &
+PID_G=$!
+
+wait "$PID_S" "$PID_G"
+echo "=== HOÀN TẤT CELL 1 ==="
+"""], check=True)
+
+
+# ================================================================================================
+# CELL 2: ĐO HEADROOM & CHẠY XGBOOST/LIGHTGBM BASELINE
+# ================================================================================================
+import subprocess
+
+subprocess.run(["bash", "-euo", "pipefail", "-c", r"""
+cd /kaggle/working/TW-PU-TGNN
+
+DATA_INPUT="/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data"
+IEEE_ROOT="$DATA_INPUT/IEEE-CIS/processed_cap2000"
+mkdir -p /kaggle/working/baselines
+
+echo "=== 2A. ĐO HEADROOM TỪ IEEE_ORACLE_SAGE.CSV ==="
+python scripts/run_headroom.py \
+  --csv /kaggle/working/results/ieee_oracle_sage.csv \
+  --delays delay_low delay_high delay_very_high \
+  --metric test_pr_auc \
+  --out_json /kaggle/working/baselines/headroom_ieee.json
+
+echo "=== 2B. CHẠY XGBOOST & LIGHTGBM BASELINE (5 SEEDS, 3 DELAYS) ==="
+python scripts/run_xgboost.py \
+  --processed_root "$IEEE_ROOT" \
+  --delays delay_low delay_high delay_very_high \
+  --seeds 42 43 44 45 46 \
+  --out /kaggle/working/baselines/xgboost_results.csv
+"""], check=True)
+
+
+# ================================================================================================
+# CELL 3: DECISION GATE (KIỂM TRA HEADROOM_VERY_HIGH)
+# ================================================================================================
+import json
+from pathlib import Path
+
+gate_path = Path("/kaggle/working/baselines/headroom_ieee.json")
+assert gate_path.exists(), f"Không tìm thấy {gate_path}. Hãy chạy Cell 2 trước."
+headroom = json.loads(gate_path.read_text(encoding="utf-8"))
+assert "delay_very_high" in headroom, "Thiếu delay_very_high trong headroom_ieee.json!"
+
+h_vh = float(headroom["delay_very_high"]["headroom"])
+print(f"headroom_very_high = {h_vh:+.4f}")
+
+if h_vh < 0.03:
+    print("CHUYỂN SANG HƯỚNG A")
+    raise SystemExit("Dừng pipeline theo Decision Gate (headroom_very_high < 0.03).")
+elif h_vh < 0.06:
+    print("CHẠY THÊM SEEDS (10 seeds)")
+else:
+    print("TIẾP TỤC HƯỚNG B")
+
+
+# ================================================================================================
+# CELL 4: SWEEP LAMBDA TRÊN VALIDATION (SEED=42)
+# ================================================================================================
+import subprocess
+
+subprocess.run(["bash", "-euo", "pipefail", "-c", r"""
+cd /kaggle/working/TW-PU-TGNN
+
+DATA_INPUT="/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data"
+IEEE_ROOT="$DATA_INPUT/IEEE-CIS/processed_cap2000"
+mkdir -p /kaggle/working/baselines
+
+python scripts/run_sweep_lambda.py \
+  --config configs/base.yaml \
+  --benchmark configs/benchmark.yaml \
+  --processed_root "$IEEE_ROOT" \
+  --delay delay_high \
+  --backbone sage \
+  --seed 42 \
+  --lambdas 0.1 0.5 1.0 2.0 5.0 \
+  --device cuda:0 \
+  --out /kaggle/working/baselines/sweep_lambda.csv
+"""], check=True)
+
+
+# ================================================================================================
+# CELL 5: CHẠY FULL GNN TRÊN 2 GPU (GIAI ĐOẠN 1: IEEE 10 SEEDS | GIAI ĐOẠN 2: ELLIPTIC 5 SEEDS)
+# ================================================================================================
+import subprocess
+
+subprocess.run(["bash", "-euo", "pipefail", "-c", r"""
 cd /kaggle/working/TW-PU-TGNN
 
 DATA_INPUT="/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data"
 IEEE_ROOT="$DATA_INPUT/IEEE-CIS/processed_cap2000"
 ELLIPTIC_ROOT="$DATA_INPUT/Elliptic/processed"
 
-for d in "$DATA_INPUT" "$IEEE_ROOT" "$ELLIPTIC_ROOT"; do
-  if [[ ! -d "$d" ]]; then
-    echo "ERROR: Missing directory: $d" >&2
-    exit 1
-  fi
-done
-
 rm -rf /kaggle/working/results/*
 mkdir -p /kaggle/working/results
 
-echo "=== GIAI ĐOẠN 1: CHẠY SONG SONG IEEE-CIS (GPU 0 = SAGE | GPU 1 = GAT) ==="
+echo "=== GIAI ĐOẠN 1: IEEE-CIS (10 SEEDS, GPU 0 = SAGE | GPU 1 = GAT) ==="
 CUDA_VISIBLE_DEVICES=0 python scripts/run_benchmark.py \
   --config configs/base.yaml \
   --dataset ieee \
   --processed_root "$IEEE_ROOT" \
   --only_group main_sage oracle_sage \
+  --seeds 42 43 44 45 46 47 48 49 50 51 \
   --results /kaggle/working/results/ieee_benchmark_results_sage.csv \
   --details_dir /kaggle/working/results/runs_ieee_sage \
   --device cuda:0 \
@@ -83,6 +197,7 @@ CUDA_VISIBLE_DEVICES=1 python scripts/run_benchmark.py \
   --dataset ieee \
   --processed_root "$IEEE_ROOT" \
   --only_group main_gat oracle_gat \
+  --seeds 42 43 44 45 46 47 48 49 50 51 \
   --results /kaggle/working/results/ieee_benchmark_results_gat.csv \
   --details_dir /kaggle/working/results/runs_ieee_gat \
   --device cuda:0 \
@@ -91,12 +206,13 @@ PID_IEEE_GAT=$!
 
 wait "$PID_IEEE_SAGE" "$PID_IEEE_GAT"
 
-echo "=== GIAI ĐOẠN 2: CHẠY SONG SONG ELLIPTIC (GPU 0 = SAGE | GPU 1 = GAT) ==="
+echo "=== GIAI ĐOẠN 2: ELLIPTIC (5 SEEDS, GPU 0 = SAGE | GPU 1 = GAT) ==="
 CUDA_VISIBLE_DEVICES=0 python scripts/run_benchmark.py \
   --config configs/base.yaml \
   --dataset elliptic \
   --processed_root "$ELLIPTIC_ROOT" \
   --only_group main_sage oracle_sage \
+  --seeds 42 43 44 45 46 \
   --results /kaggle/working/results/elliptic_benchmark_results_sage.csv \
   --details_dir /kaggle/working/results/runs_elliptic_sage \
   --device cuda:0 \
@@ -108,26 +224,38 @@ CUDA_VISIBLE_DEVICES=1 python scripts/run_benchmark.py \
   --dataset elliptic \
   --processed_root "$ELLIPTIC_ROOT" \
   --only_group main_gat oracle_gat \
+  --seeds 42 43 44 45 46 \
   --results /kaggle/working/results/elliptic_benchmark_results_gat.csv \
   --details_dir /kaggle/working/results/runs_elliptic_gat \
   --device cuda:0 \
   --max_hours 1.5 &
 PID_ELL_GAT=$!
 
-wait "$PID_ELL_GAT" "$PID_ELL_SAGE"
-
-echo "=== HOÀN TẤT GIAI ĐOẠN 1 & 2! ==="
+wait "$PID_ELL_SAGE" "$PID_ELL_GAT"
+echo "=== HOÀN TẤT CELL 5 ==="
+"""], check=True)
 
 
 # ================================================================================================
-# CELL 2 (Bash): XUẤT BÁO CÁO & ĐÓNG GÓI /kaggle/working/results_final.zip
+# CELL 6: PAIRED BOOTSTRAP, XUẤT BÁO CÁO & ĐÓNG GÓI /kaggle/working/results_final.zip
 # ================================================================================================
-%%bash
-set -euo pipefail
+import subprocess
 
+subprocess.run(["bash", "-euo", "pipefail", "-c", r"""
 cd /kaggle/working/TW-PU-TGNN
 
-echo "=== XUẤT BÁO CÁO IEEE-CIS ==="
+if [[ -d /kaggle/working/baselines ]]; then
+  cp -f /kaggle/working/baselines/* /kaggle/working/results/ || true
+fi
+
+echo "=== PAIRED BOOTSTRAP (TW-NNDF VS NAIVE BCE) ==="
+python scripts/run_paired_bootstrap.py \
+  --scores_dirs results/runs /kaggle/working/results/runs_ieee_sage /kaggle/working/results/runs_ieee_gat \
+  --n_boot 2000 \
+  --seed 42 \
+  --out /kaggle/working/results/paired_bootstrap_report.csv
+
+echo "=== XUẤT BÁO CÁO IEEE-CIS & ELLIPTIC ==="
 python scripts/make_report.py \
   --results /kaggle/working/results/ieee_benchmark_results_sage.csv /kaggle/working/results/ieee_benchmark_results_gat.csv \
   --dataset ieee \
@@ -135,7 +263,6 @@ python scripts/make_report.py \
   --out_dir /kaggle/working/results/analysis_ieee \
   --bundle_zip /kaggle/working/results/results_ieee_final.zip
 
-echo "=== XUẤT BÁO CÁO ELLIPTIC ==="
 python scripts/make_report.py \
   --results /kaggle/working/results/elliptic_benchmark_results_sage.csv /kaggle/working/results/elliptic_benchmark_results_gat.csv \
   --dataset elliptic \
@@ -145,5 +272,5 @@ python scripts/make_report.py \
 
 rm -f /kaggle/working/results_final.zip
 zip -r /kaggle/working/results_final.zip /kaggle/working/results/
-
 echo "=== HOÀN TẤT TOÀN BỘ! Tải file tại /kaggle/working/results_final.zip ==="
+"""], check=True)

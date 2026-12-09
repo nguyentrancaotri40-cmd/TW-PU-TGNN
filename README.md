@@ -1,8 +1,8 @@
 # DelayGraphBench / TW-PU-TGNN
 
 Continuous-time heterogeneous transaction graphs for fraud detection under **label delay** on IEEE-CIS.
-The V2 protocol compares Naive BCE, Maturity-Masked BCE, Delay-IPW and TW-nnDF. Hetero-GraphSAGE is the
-main backbone; Hetero-GAT is the secondary backbone check. The V2 architecture does **not** use GRU, TGN,
+The V2 protocol compares Naive BCE, Maturity-Masked BCE (baseline sạch nhưng mất thông tin do loại bỏ các giao dịch chưa chín), Delay-IPW and TW-nnDF. Hetero-GraphSAGE is the
+main backbone; Hetero-GAT is the secondary backbone check. Elliptic is a homogeneous graph (1 node type: `transaction`, adapted to `HeteroData` via a single shared `peer` embedding). The V2 architecture does **not** use GRU, TGN,
 EvolveGCN or domain adaptation.
 
 > Status: the benchmark run matrix and thresholds are **NOT pre-registered/frozen yet**

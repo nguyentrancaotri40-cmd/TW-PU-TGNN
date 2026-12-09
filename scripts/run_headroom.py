@@ -19,7 +19,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Compute Oracle headroom over naive_bce.")
     p.add_argument(
         "--csv",
-        default=str(REPO_ROOT / "results" / "benchmark_results.csv"),
+        required=True,
         help="Path to benchmark_results.csv",
     )
     p.add_argument(

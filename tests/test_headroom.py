@@ -33,6 +33,4 @@ def test_compute_headroom_mock_csv(tmp_path: Path) -> None:
     assert res["delay_high"]["oracle"] == pytest.approx(0.55)
     assert res["delay_high"]["headroom"] == pytest.approx(0.25)
 
-    assert math.isnan(res["delay_missing"]["naive"])
-    assert math.isnan(res["delay_missing"]["oracle"])
-    assert math.isnan(res["delay_missing"]["headroom"])
+    assert "delay_missing" not in res
