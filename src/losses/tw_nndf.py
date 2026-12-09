@@ -24,6 +24,7 @@ PU modes: ``clamp`` = ``pos + max(0, neg_raw)``; ``nnpu`` = Kiryo et al. 2017 st
 
 from __future__ import annotations
 
+import math
 from typing import Any, Literal, Protocol, Sequence
 
 import torch
@@ -263,6 +264,137 @@ class TimeWindowNNDFLoss(nn.Module):
         return loss
 
 
+class AgeAwarePULoss(nn.Module):
+    """Age-aware Positive-Unlabeled loss without class-prior estimation.
+
+    For P rows: ``-log(p)``.
+    For U rows: ``-log(1 - c * p)``, where ``c = P(reported | fraud, age)``:
+      * ``c = 1`` if ``age >= W``
+      * ``c = (1 - exp(-lam * age)) / (1 - exp(-lam * W))`` otherwise.
+    """
+
+    def __init__(
+        self,
+        lam: float,
+        maturity_window_days: float,
+        unlabeled_statuses: Sequence[str] = ("U",),
+        amount_weighted: bool = False,
+        amount_ref: float | None = None,
+        max_weight: float = 10.0,
+        eps: float = 1e-6,
+    ) -> None:
+        super().__init__()
+        if lam <= 0.0:
+            raise ValueError("lam must be > 0.")
+        if maturity_window_days <= 0.0:
+            raise ValueError("maturity_window_days must be > 0.")
+        statuses = tuple(unlabeled_statuses)
+        if not statuses or any(s not in ("U", "N") for s in statuses):
+            raise ValueError("unlabeled_statuses must be a non-empty subset of ('U', 'N').")
+        if amount_weighted and (amount_ref is None or amount_ref <= 0):
+            raise ValueError("amount_weighted=True needs amount_ref > 0.")
+        if max_weight <= 0:
+            raise ValueError("max_weight must be > 0.")
+
+        self.lam = float(lam)
+        self.maturity_window_days = float(maturity_window_days)
+        self.unlabeled_statuses = statuses
+        self.amount_weighted = bool(amount_weighted)
+        self.amount_ref = None if amount_ref is None else float(amount_ref)
+        self.max_weight = float(max_weight)
+        self.eps = float(eps)
+
+        self.register_buffer(
+            "_unlabeled_codes",
+            torch.tensor([PNU_CODES[s] for s in statuses], dtype=torch.long),
+            persistent=False,
+        )
+        self.last_risks: dict[str, Tensor] | None = None
+
+    @property
+    def needs_amount(self) -> bool:
+        return self.amount_weighted
+
+    def _row_weights(self, amount: Tensor | None, n: int, like: Tensor) -> Tensor:
+        if amount is None:
+            raise ValueError("amount_weighted=True needs the `amount` argument.")
+        a = amount.reshape(-1).to(device=like.device, dtype=like.dtype)
+        if a.numel() != n:
+            raise ValueError("amount must have the same length as preds.")
+        w = torch.log1p(a.clamp(min=0.0))
+        w = w / w.mean().clamp_min(1e-8)
+        hi = min(3.0, self.max_weight)
+        lo = min(0.5, hi)
+        w = w.clamp(min=lo, max=hi)
+        return w / w.mean().clamp_min(1e-8)
+
+    def _c_factor(self, age_days: Tensor, like: Tensor) -> Tensor:
+        age = age_days.reshape(-1).to(device=like.device, dtype=like.dtype).clamp(min=0.0)
+        denom = max(1.0 - math.exp(-self.lam * self.maturity_window_days), 1e-12)
+        c_young = (1.0 - torch.exp(-self.lam * age)) / denom
+        return torch.where(
+            age >= self.maturity_window_days,
+            torch.ones_like(age),
+            c_young,
+        ).clamp(0.0, 1.0)
+
+    def forward(
+        self,
+        preds: Tensor,
+        y_obs: Tensor,
+        pnu_status: Tensor,
+        *,
+        age_days: Tensor | None = None,
+        in_train_view: Tensor | None = None,
+        amount: Tensor | None = None,
+        current_epoch: int | None = None,
+    ) -> Tensor:
+        if age_days is None:
+            raise ValueError("AgeAwarePULoss requires `age_days`.")
+        preds, _, pnu, view = prepare_inputs(preds, y_obs, pnu_status, in_train_view)
+
+        pos = view & (pnu == PNU_P)
+        unl = view & torch.isin(pnu, self._unlabeled_codes.to(pnu.device))
+        keep = pos | unl
+        if not bool(keep.any()):
+            self.last_risks = None
+            return zero_loss(preds)
+
+        if self.amount_weighted:
+            w = self._row_weights(amount, preds.numel(), preds)
+        else:
+            w = torch.ones_like(preds)
+
+        p = torch.sigmoid(preds)
+        c = self._c_factor(age_days, preds)
+
+        pos_loss_vec = F.softplus(-preds)
+        unl_loss_vec = -torch.log((1.0 - c * p).clamp_min(self.eps))
+
+        row_loss = torch.where(pos, pos_loss_vec, unl_loss_vec)
+        w_keep = w[keep]
+        loss = (w_keep * row_loss[keep]).sum() / w_keep.sum().clamp_min(1e-8)
+
+        pos_risk = (
+            (w[pos] * pos_loss_vec[pos]).sum() / w[pos].sum().clamp_min(1e-8)
+            if bool(pos.any())
+            else preds.new_zeros(())
+        )
+        neg_risk = (
+            (w[unl] * unl_loss_vec[unl]).sum() / w[unl].sum().clamp_min(1e-8)
+            if bool(unl.any())
+            else preds.new_zeros(())
+        )
+        self.last_risks = {
+            "pos_risk": pos_risk.detach(),
+            "neg_risk_raw": neg_risk.detach(),
+            "neg_risk": neg_risk.detach(),
+            "clamped": preds.new_zeros(()),
+            "ascent": preds.new_zeros(()),
+        }
+        return loss
+
+
 class HybridTWnnDFLoss(TimeWindowNNDFLoss):
     """Maturity-masked BCE + lambda_pu * nnPU.
 
@@ -302,6 +434,8 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         prior_blend: float = 0.5,
         max_prior_samples: int = 200_000,
         warmup_epochs: int = 0,
+        use_age_aware: bool = True,
+        lam: float | None = None,
     ) -> None:
         if tuple(unlabeled_statuses) != ("U",):
             raise ValueError(
@@ -359,9 +493,30 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         self.prior_blend = float(prior_blend)
         self.max_prior_samples = int(max_prior_samples)
         self.warmup_epochs = int(warmup_epochs)
+        self.use_age_aware = bool(use_age_aware)
         self._base_prior = float(prior)
         self._u_logits: list[Tensor] = []
         self._u_n = 0
+        if self.use_age_aware:
+            if self.maturity_window_days is None or self.maturity_window_days <= 0:
+                raise ValueError("use_age_aware=True requires maturity_window_days > 0.")
+            eff_lam = (
+                float(lam)
+                if lam is not None
+                else math.log(2.0) / max(self.maturity_window_days / 2.0, 1e-6)
+            )
+            self.lam = eff_lam
+            self.age_aware_pu: AgeAwarePULoss | None = AgeAwarePULoss(
+                lam=eff_lam,
+                maturity_window_days=self.maturity_window_days,
+                unlabeled_statuses=unlabeled_statuses,
+                amount_weighted=amount_weighted,
+                amount_ref=amount_ref,
+                max_weight=max_weight,
+            )
+        else:
+            self.lam = None if lam is None else float(lam)
+            self.age_aware_pu = None
 
     @property
     def needs_amount(self) -> bool:
@@ -562,59 +717,85 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         # ---- Sliding prior on the actual U rows entering this PU batch -----
         pi: Tensor | None = None
 
-        if self.sliding_prior is not None:
-            if age is None:
-                raise ValueError(
-                    "sliding_prior is set: `age_days` is required."
-                )
+        if self.use_age_aware and self.age_aware_pu is not None:
+            pu = self.age_aware_pu(
+                z,
+                y_obs,
+                pnu_pu,
+                age_days=age,
+                in_train_view=view_pu,
+                amount=amt,
+            )
+            aa_risks = self.age_aware_pu.last_risks
+            if aa_risks is None:
+                zero = preds.new_zeros(())
+                risks = {
+                    "pos_risk": zero,
+                    "neg_risk_raw": zero,
+                    "neg_risk": zero,
+                    "clamped": zero,
+                    "ascent": zero,
+                    "prior_used": preds.new_tensor(self.prior).detach(),
+                }
+            else:
+                risks = {
+                    **aa_risks,
+                    "prior_used": preds.new_tensor(self.prior).detach(),
+                }
+        else:
+            if self.sliding_prior is not None:
+                if age is None:
+                    raise ValueError(
+                        "sliding_prior is set: `age_days` is required."
+                    )
 
-            if bool(u_kept.any()):
-                age_u = age[u_kept]
+                if bool(u_kept.any()):
+                    age_u = age[u_kept]
 
-                pi = (
-                    self.sliding_prior.query(age_u)
-                    .to(preds.dtype)
-                    .mean()
-                    .clamp(_PRIOR_EPS, 1.0 - _PRIOR_EPS)
-                )
+                    pi = (
+                        self.sliding_prior.query(age_u)
+                        .to(preds.dtype)
+                        .mean()
+                        .clamp(_PRIOR_EPS, 1.0 - _PRIOR_EPS)
+                    )
 
-        parts = self.risks(
-            z,
-            y_obs,
-            pnu_pu,
-            view_pu,
-            amt,
-            prior=pi,
-        )
+            parts = self.risks(
+                z,
+                y_obs,
+                pnu_pu,
+                view_pu,
+                amt,
+                prior=pi,
+            )
 
-        # Connected zero is essential when confidence filtering removes all U
-        # (or when P/U is otherwise absent in this batch).
-        if parts is None:
-            pu = zero_loss(preds)
-            zero = preds.new_zeros(())
+            # Connected zero is essential when confidence filtering removes all U
+            # (or when P/U is otherwise absent in this batch).
+            if parts is None:
+                pu = zero_loss(preds)
+                zero = preds.new_zeros(())
 
-            risks = {
-                "pos_risk": zero,
-                "neg_risk_raw": zero,
-                "neg_risk": zero,
-                "clamped": zero,
-                "ascent": zero,
-                "prior_used": (
+                risks = {
+                    "pos_risk": zero,
+                    "neg_risk_raw": zero,
+                    "neg_risk": zero,
+                    "clamped": zero,
+                    "ascent": zero,
+                    "prior_used": (
+                        preds.new_tensor(self.prior)
+                        if pi is None
+                        else pi
+                    ).detach(),
+                }
+            else:
+                pu, ascent = self._pu_loss(parts)
+
+                risks = {k: v.detach() for k, v in parts.items()}
+                risks["ascent"] = ascent.detach()
+                risks["prior_used"] = (
                     preds.new_tensor(self.prior)
                     if pi is None
                     else pi
-                ).detach(),
-            }
-        else:
-            pu, ascent = self._pu_loss(parts)
-
-            risks = {k: v.detach() for k, v in parts.items()}
-            risks["ascent"] = ascent.detach()
-            risks["prior_used"] = (
-                preds.new_tensor(self.prior)
-                if pi is None
-                else pi
-            ).detach()
+                ).detach()
 
         risks.update({
             "bce": bce.detach(),

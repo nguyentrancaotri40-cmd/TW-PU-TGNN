@@ -1,0 +1,31 @@
+delay,loss,variant,backbone,use_temporal,lp,metric,reported,value,reason,method_mean,naive_mean,oracle_mean,naive_ci_low,naive_ci_high,n_method,n_naive,n_oracle
+delay_high,maturity_mask,,gat,True,True,test_pr_auc,False,,no oracle run for this delay,,,,,,5,5,0
+delay_high,maturity_mask,,gat,True,True,test_efl_ratio,False,,no oracle run for this delay,,,,,,5,5,0
+delay_high,delay_ipw,,gat,True,True,test_pr_auc,False,,no oracle run for this delay,,,,,,5,5,0
+delay_high,delay_ipw,,gat,True,True,test_efl_ratio,False,,no oracle run for this delay,,,,,,5,5,0
+delay_high,tw_nndf,,gat,True,True,test_pr_auc,False,,no oracle run for this delay,,,,,,5,5,0
+delay_high,tw_nndf,,gat,True,True,test_efl_ratio,False,,no oracle run for this delay,,,,,,5,5,0
+delay_high,maturity_mask,,sage,True,True,test_pr_auc,False,,no oracle run for this delay,,,,,,5,5,0
+delay_high,maturity_mask,,sage,True,True,test_efl_ratio,False,,no oracle run for this delay,,,,,,5,5,0
+delay_high,delay_ipw,,sage,True,True,test_pr_auc,False,,no oracle run for this delay,,,,,,5,5,0
+delay_high,delay_ipw,,sage,True,True,test_efl_ratio,False,,no oracle run for this delay,,,,,,5,5,0
+delay_high,tw_nndf,,sage,True,True,test_pr_auc,False,,no oracle run for this delay,,,,,,5,5,0
+delay_high,tw_nndf,,sage,True,True,test_efl_ratio,False,,no oracle run for this delay,,,,,,5,5,0
+delay_low,maturity_mask,,gat,True,True,test_pr_auc,False,,no oracle run for this delay,,,,,,5,5,0
+delay_low,maturity_mask,,gat,True,True,test_efl_ratio,False,,no oracle run for this delay,,,,,,5,5,0
+delay_low,delay_ipw,,gat,True,True,test_pr_auc,False,,no oracle run for this delay,,,,,,5,5,0
+delay_low,delay_ipw,,gat,True,True,test_efl_ratio,False,,no oracle run for this delay,,,,,,5,5,0
+delay_low,tw_nndf,,gat,True,True,test_pr_auc,False,,no oracle run for this delay,,,,,,5,5,0
+delay_low,tw_nndf,,gat,True,True,test_efl_ratio,False,,no oracle run for this delay,,,,,,5,5,0
+delay_low,maturity_mask,,sage,True,True,test_pr_auc,True,-0.2426630066821453,ok,0.39532205091035016,0.404082236186151,0.4401824452603569,0.37651936607687536,0.4316451062954267,5,5,1
+delay_low,maturity_mask,,sage,True,True,test_efl_ratio,False,,oracle - naive gap lies inside the 95% CI of A0,0.7900013082740733,0.6943232446825329,0.6985531010602574,0.669474227851006,0.7191722615140599,5,5,1
+delay_low,delay_ipw,,sage,True,True,test_pr_auc,True,-0.5712874706048483,ok,0.38345863905584177,0.404082236186151,0.4401824452603569,0.37651936607687536,0.4316451062954267,5,5,1
+delay_low,delay_ipw,,sage,True,True,test_efl_ratio,False,,oracle - naive gap lies inside the 95% CI of A0,0.6899587704193347,0.6943232446825329,0.6985531010602574,0.669474227851006,0.7191722615140599,5,5,1
+delay_low,tw_nndf,,sage,True,True,test_pr_auc,True,-0.340906268188168,ok,0.39177544862985086,0.404082236186151,0.4401824452603569,0.37651936607687536,0.4316451062954267,5,5,1
+delay_low,tw_nndf,,sage,True,True,test_efl_ratio,False,,oracle - naive gap lies inside the 95% CI of A0,0.6844444732299563,0.6943232446825329,0.6985531010602574,0.669474227851006,0.7191722615140599,5,5,1
+delay_very_high,maturity_mask,,sage,True,True,test_pr_auc,False,,no oracle run for this delay,,,,,,5,5,0
+delay_very_high,maturity_mask,,sage,True,True,test_efl_ratio,False,,no oracle run for this delay,,,,,,5,5,0
+delay_very_high,delay_ipw,,sage,True,True,test_pr_auc,False,,no oracle run for this delay,,,,,,5,5,0
+delay_very_high,delay_ipw,,sage,True,True,test_efl_ratio,False,,no oracle run for this delay,,,,,,5,5,0
+delay_very_high,tw_nndf,,sage,True,True,test_pr_auc,False,,no oracle run for this delay,,,,,,5,5,0
+delay_very_high,tw_nndf,,sage,True,True,test_efl_ratio,False,,no oracle run for this delay,,,,,,5,5,0

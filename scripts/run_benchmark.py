@@ -57,7 +57,7 @@ HASHED_SECTIONS = ("sampler", "model", "train", "eval", "loss", "features")
 RESULT_COLUMNS: list[str] = [
     "run_id", "status", "group", "delay", "loss", "variant", "oracle",
     "backbone", "use_temporal", "lp_features", "seed",
-    "prior_override", "in_dim", "n_params", "best_epoch", "epochs_run",
+    "prior_override", "in_dim", "n_params", "best_epoch", "epochs_run", "early_stop_metric",
     "val_pr_auc", "val_roc_auc", "test_pr_auc", "test_roc_auc", "test_recall_at_fpr",
     "test_recall_at_valthr", "test_fpr_at_valthr", "test_efl", "test_efl_ratio",
     "lam", "nndf_prior", "nndf_prior_estimated", "nndf_prior_pooled", "nndf_prior_unlabeled_raw",
@@ -154,17 +154,19 @@ def build_plan(bench: Mapping[str, Any]) -> list[RunSpec]:
 def resolve_cfg(base_cfg: Mapping[str, Any], bench: Mapping[str, Any], spec: RunSpec, allow_default_lam: bool) -> dict:
     """Per-run config. delay_ipw gets its lambda from ``lam_by_delay`` ONLY (base.yaml's lam is ignored)."""
     cfg = copy.deepcopy(dict(base_cfg))
-    if spec.loss == "delay_ipw" and not spec.oracle:
+    if spec.loss in ("delay_ipw", "tw_nndf") and not spec.oracle:
         lam = (bench.get("lam_by_delay") or {}).get(spec.delay)
-        if lam is None and not allow_default_lam:
+        if spec.loss == "delay_ipw" and lam is None and not allow_default_lam:
             raise KeyError(f"lam_by_delay['{spec.delay}'] is not set in benchmark.yaml (decision C). "
                            f"Set lambda = ln2 / median_delay_days of that delay, or pass --allow_default_lam (smoke only).")
         loss_cfg = cfg.setdefault("loss", {})
-        d = dict(loss_cfg.get("delay_ipw") or {})
+        d = dict(loss_cfg.get(spec.loss) or {})
         d.pop("lam", None)
         if lam is not None:
             d["lam"] = float(lam)
-        loss_cfg["delay_ipw"] = d
+        if spec.loss == "tw_nndf":
+            d.setdefault("use_age_aware", True)
+        loss_cfg[spec.loss] = d
 
     if spec.variant is not None:
         try:

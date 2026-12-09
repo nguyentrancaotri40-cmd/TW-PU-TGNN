@@ -32,7 +32,7 @@ def test_master_spec_configs_and_fairness():
     t = base["train"]
     assert t["lr"] == 0.001
     assert t["epochs"] == 100
-    assert t["patience"] == 10
+    assert t["patience"] == 15
     assert t["nnpu_warmup_epochs"] == 5
 
     # Both SAGE and GAT share the exact same FraudClassifier head & GRU temporal encoder
@@ -75,7 +75,8 @@ def test_prior_estimation_delay_low_not_off_by_4x():
 
 def test_twnndf_cost_sensitive_mean_one_and_warmup():
     loss_fn = HybridTWnnDFLoss(
-        prior=0.018, lambda_pu=1.0, amount_weighted=True, amount_ref=100.0, warmup_epochs=5
+        prior=0.018, lambda_pu=1.0, amount_weighted=True, amount_ref=100.0, warmup_epochs=5,
+        maturity_window_days=7.0,
     )
     amt = torch.tensor([10.0, 50.0, 200.0, 1000.0])
     w = loss_fn._row_weights(amt, 4, amt)

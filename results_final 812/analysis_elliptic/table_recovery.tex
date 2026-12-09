@@ -1,0 +1,23 @@
+\begin{table}[t]
+\centering
+\caption{Recovery Ratio $=(S_{\mathrm{method}}-S_{\mathrm{A0}})/(S_{\mathrm{oracle}}-S_{\mathrm{A0}})$, sign-flipped for lower-is-better metrics. n/r: the oracle--A0 gap lies inside the 95\% CI of A0, ratio not reported. Values are not clipped (can be $<0$ or $>1$). Pre-registration status: unfrozen (exploratory).}
+\label{tab:recovery}
+\begin{tabular}{llcc}
+\toprule
+Delay & Method & RR PR-AUC & RR Recall@FPR=1\% \\
+\midrule
+delay\_high & Maturity Masking + LP feat. [gat] & -0.96 & 0.69 \\
+delay\_high & Delay-IPW + LP feat. [gat] & -0.48 & -0.15 \\
+delay\_high & TW-nnDF + LP feat. [gat] & -6.90 & -15.04 \\
+delay\_high & Maturity Masking + LP feat. & n/r & 0.54 \\
+delay\_high & Delay-IPW + LP feat. & n/r & 0.06 \\
+delay\_high & TW-nnDF + LP feat. & n/r & -15.62 \\
+delay\_low & Maturity Masking + LP feat. [gat] & n/r & 0.52 \\
+delay\_low & Delay-IPW + LP feat. [gat] & n/r & -0.06 \\
+delay\_low & TW-nnDF + LP feat. [gat] & n/r & 1.39 \\
+delay\_low & Maturity Masking + LP feat. & n/r & 1.11 \\
+delay\_low & Delay-IPW + LP feat. & n/r & 0.11 \\
+delay\_low & TW-nnDF + LP feat. & n/r & 1.38 \\
+\bottomrule
+\end{tabular}
+\end{table}

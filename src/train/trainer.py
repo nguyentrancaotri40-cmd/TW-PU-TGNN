@@ -73,7 +73,7 @@ class TrainConfig:
     weight_decay: float = 1e-5
     warmup_epochs: int = 1               # LR linear warmup epochs
     nnpu_warmup_epochs: int = 0          # BCE-only warmup epochs before switching to nnPU
-    patience: int = 5
+    patience: int = 15
     min_delta: float = 0.0
     monitor: str = "pr_auc"
     grad_clip: float | None = 1.0
@@ -96,8 +96,6 @@ class TrainConfig:
             raise ValueError("need epochs >= 1 and 0 <= warmup_epochs < epochs.")
         if self.nnpu_warmup_epochs < 0:
             raise ValueError("nnpu_warmup_epochs must be >= 0.")
-        if self.oracle and self.patience < 15:
-            self.patience = 15
 
     @classmethod
     def from_cfg(cls, cfg: Mapping[str, Any], **overrides: Any) -> "TrainConfig":
@@ -118,7 +116,7 @@ class TrainConfig:
             weight_decay=float(t.get("weight_decay", 1e-5)),
             warmup_epochs=int(t.get("warmup_epochs", 1)),
             nnpu_warmup_epochs=nnpu_wu,
-            patience=int(t.get("patience", 5)),
+            patience=int(t.get("patience", 15)),
             min_delta=float(t.get("min_delta", 0.0)),
             monitor=str(t.get("monitor", "pr_auc")),
             grad_clip=None if clip is None else float(clip),
@@ -236,6 +234,15 @@ def build_training_loss(
         return MaturityMaskLoss(**params), info
 
     if cfg.loss == "tw_nndf":
+        use_age_aware = bool(params.pop("use_age_aware", True))
+        lam_raw = params.pop("lam", None)
+        if lam_raw is None:
+            lam_raw = meta.get("config", {}).get("delay", {}).get("lam")
+        lam = (
+            lam_from_median_delay(window / 2.0)
+            if lam_raw is None
+            else float(lam_raw)
+        )
         prior_mode = str(params.pop("prior_mode", "mature_mean"))
         span_days = float(params.pop("prior_span_days", 14.0))
         n_windows = int(params.pop("prior_n_windows", 3))
@@ -271,127 +278,126 @@ def build_training_loss(
                 params["unlabeled_statuses"]
             )
 
-        est = estimate_class_prior(
-            full.y_obs,
-            age_all,
-            window,
-            eff_view,
-        )
-        # est = P/(P+N) in mature region only (~0.034).  For the nnPU term we
-        # need pi_U (fraud rate *inside* U), which is much lower (~0.014).
-        # Use adjusted_population_prior to get a population-level estimate that
-        # accounts for hidden fraud in U, then convert to pi_U.
-        est_pop = adjusted_population_prior(
-            full.y_obs, full.pnu, age_all, window, eff_view,
-        )
-        n_p_young, n_u_young = young_counts(
-            full.pnu, age_all, window, eff_view,
-        )
-        if n_u_young > 0:
-            prior_auto = unlabeled_prior(est_pop, n_p_young, n_u_young)
+        if use_age_aware:
+            # AgeAwarePULoss does not use class-prior estimation from calibration.py.
+            prior = float(cfg.prior) if cfg.prior is not None else 0.05
+            est = prior
+            prior_auto = prior
+            source = "skipped_age_aware"
         else:
-            prior_auto = float(est_pop)
-
-        info.update(
-            prior_mature_raw=float(est),
-            prior_population_adjusted=float(est_pop),
-            prior_estimated=prior_auto,
-        )
-
-        if prior_mode in ("sliding_window", "sliding_unlabeled"):
-            sw = sliding_window_prior(
+            est = estimate_class_prior(
                 full.y_obs,
                 age_all,
                 window,
-                in_train_view=eff_view,
-                span_days=span_days,
-                n_windows=n_windows,
+                eff_view,
             )
+            est_pop = adjusted_population_prior(
+                full.y_obs, full.pnu, age_all, window, eff_view,
+            )
+            n_p_young, n_u_young = young_counts(
+                full.pnu, age_all, window, eff_view,
+            )
+            if n_u_young > 0:
+                prior_auto = unlabeled_prior(est_pop, n_p_young, n_u_young)
+            else:
+                prior_auto = float(est_pop)
+
             info.update(
-                prior_pooled=float(sw.prior),
-                prior_window_rates=list(sw.window_rates),
-                prior_window_counts=list(sw.window_counts),
+                prior_mature_raw=float(est),
+                prior_population_adjusted=float(est_pop),
+                prior_estimated=prior_auto,
             )
 
-            if prior_mode == "sliding_window":
-                # sw.prior = P/(P+N) in mature ≈ 0.034 — OVERESTIMATES the
-                # population fraud rate.  Use the adjusted estimator instead.
-                pi_pop = adjusted_population_prior(
-                    full.y_obs, full.pnu, age_all, window, eff_view,
+            if prior_mode in ("sliding_window", "sliding_unlabeled"):
+                sw = sliding_window_prior(
+                    full.y_obs,
+                    age_all,
+                    window,
+                    in_train_view=eff_view,
+                    span_days=span_days,
+                    n_windows=n_windows,
                 )
-                n_p, n_u = young_counts(
-                    full.pnu, age_all, window, eff_view,
-                )
-                if n_u > 0:
-                    prior_auto = unlabeled_prior(pi_pop, n_p, n_u)
-                else:
-                    prior_auto = float(pi_pop)
                 info.update(
-                    prior_mature_raw=float(sw.prior),
-                    prior_population_adjusted=float(pi_pop),
+                    prior_pooled=float(sw.prior),
+                    prior_window_rates=list(sw.window_rates),
+                    prior_window_counts=list(sw.window_counts),
                 )
-            else:
-                if tuple(
-                    params.get("unlabeled_statuses", ("U",))
-                ) != ("U",):
-                    raise ValueError(
-                        "prior_mode='sliding_unlabeled' needs "
-                        "unlabeled_statuses == ['U']."
+
+                if prior_mode == "sliding_window":
+                    pi_pop = adjusted_population_prior(
+                        full.y_obs, full.pnu, age_all, window, eff_view,
+                    )
+                    n_p, n_u = young_counts(
+                        full.pnu, age_all, window, eff_view,
+                    )
+                    if n_u > 0:
+                        prior_auto = unlabeled_prior(pi_pop, n_p, n_u)
+                    else:
+                        prior_auto = float(pi_pop)
+                    info.update(
+                        prior_mature_raw=float(sw.prior),
+                        prior_population_adjusted=float(pi_pop),
+                    )
+                else:
+                    if tuple(
+                        params.get("unlabeled_statuses", ("U",))
+                    ) != ("U",):
+                        raise ValueError(
+                            "prior_mode='sliding_unlabeled' needs "
+                            "unlabeled_statuses == ['U']."
+                        )
+
+                    n_p, n_u = young_counts(
+                        full.pnu,
+                        age_all,
+                        window,
+                        eff_view,
+                    )
+                    pi_mature = float(sw.prior)
+                    if n_u > 0:
+                        raw_u = unlabeled_prior_raw(pi_mature, n_p, n_u)
+                        prior_auto = unlabeled_prior(pi_mature, n_p, n_u)
+                    else:
+                        raw_u = pi_mature
+                        prior_auto = pi_mature
+                    info.update(
+                        n_P_young=n_p, n_U_young=n_u,
+                        prior_unlabeled_raw=float(raw_u),
+                        prior_mature_raw=float(sw.prior),
+                        prior_estimated=float(prior_auto),
                     )
 
-                n_p, n_u = young_counts(
+            if cfg.prior is not None:
+                prior = float(cfg.prior)
+                source = "config"
+            elif prior_mode == "sliding_unlabeled":
+                prior = estimate_mature_cohort_prior(
+                    full.y_obs,
                     full.pnu,
                     age_all,
                     window,
-                    eff_view,
+                    in_train_view=eff_view,
+                    span_days=span_days,
+                    n_windows=n_windows,
+                    y_true=getattr(full, "y_true", None),
                 )
-                # Use sliding_window_prior on the maturity-masked subset (age >= W),
-                # then derive pi_U via unlabeled_prior (and refine with calibrated_prior per epoch).
-                pi_mature = float(sw.prior)
-                if n_u > 0:
-                    raw_u = unlabeled_prior_raw(pi_mature, n_p, n_u)
-                    prior_auto = unlabeled_prior(pi_mature, n_p, n_u)
-                else:
-                    raw_u = pi_mature
-                    prior_auto = pi_mature
-                info.update(
-                    n_P_young=n_p, n_U_young=n_u,
-                    prior_unlabeled_raw=float(raw_u),
-                    prior_mature_raw=float(sw.prior),
-                    prior_estimated=float(prior_auto),
-                )
-
-        if cfg.prior is not None:
-            prior = float(cfg.prior)
-            source = "config"
-        elif prior_mode == "sliding_unlabeled":
-            # FIX(Spec): Ước lượng pi trên cohort đã chín hoàn toàn trong sliding-window + clamp, log pi_est vs pi_true
-            prior = estimate_mature_cohort_prior(
-                full.y_obs,
-                full.pnu,
-                age_all,
-                window,
-                in_train_view=eff_view,
-                span_days=span_days,
-                n_windows=n_windows,
-                y_true=getattr(full, "y_true", None),
-            )
-            source = "mature_cohort_sliding"
-            info.update(prior_estimated=float(prior))
-        elif val_ds is not None:
-            # FIX: Dùng Validation Prior thay vì Sliding Unlabeled
-            prior = get_validation_prior(val_ds, window)
-            source = "validation"
-            info.update(prior_val=float(prior), prior_estimated=float(prior))
-        else:
-            prior = prior_auto
-            source = "estimated" if prior_mode == "mature_mean" else prior_mode
+                source = "mature_cohort_sliding"
+                info.update(prior_estimated=float(prior))
+            elif val_ds is not None:
+                prior = get_validation_prior(val_ds, window)
+                source = "validation"
+                info.update(prior_val=float(prior), prior_estimated=float(prior))
+            else:
+                prior = prior_auto
+                source = "estimated" if prior_mode == "mature_mean" else prior_mode
 
         info.update(
             prior=prior,
             prior_mode=prior_mode,
             prior_source=source,
             variant=variant,
+            use_age_aware=use_age_aware,
+            lam=lam,
             prior_pooled=float(info.get("prior_pooled", est)),
             prior_unlabeled_raw=float(info.get("prior_unlabeled_raw", prior_auto)),
         )
@@ -412,7 +418,7 @@ def build_training_loss(
         thr, min_age = amount_rule(aw)
 
         sp = None
-        if prior_mode == "sliding_dynamic" and cfg.prior is None:
+        if (not use_age_aware) and prior_mode == "sliding_dynamic" and cfg.prior is None:
             sp = SlidingWindowPrior.fit(
                 full.y_obs,
                 age_all,
@@ -435,7 +441,8 @@ def build_training_loss(
         )
 
         use_cal_prior = (
-            prior_mode == "sliding_unlabeled"
+            (not use_age_aware)
+            and prior_mode == "sliding_unlabeled"
             and cfg.prior is None
             and val_ds is None
             and tracker is not None
@@ -461,6 +468,8 @@ def build_training_loss(
             sliding_prior=sp,
             use_calibrated_prior=use_cal_prior,
             warmup_epochs=cfg.nnpu_warmup_epochs,
+            use_age_aware=use_age_aware,
+            lam=lam,
             **v2,
             **params,
         ), info
@@ -635,9 +644,8 @@ class Trainer:
                 break
             batch = batch.to(dev)
             wf = warmup_factor(self.global_step, self.warmup_steps)
-            post_warmup_scale = 0.3 if (self._is_nndf and cfg.nnpu_warmup_epochs > 0 and epoch > cfg.nnpu_warmup_epochs) else 1.0
             for g in self.opt.param_groups:
-                g["lr"] = g.get("initial_lr", cfg.lr) * wf * post_warmup_scale
+                g["lr"] = g.get("initial_lr", cfg.lr) * wf
             self.global_step += 1
 
             loss, _ = compute_batch_loss(
@@ -722,7 +730,13 @@ class Trainer:
         out = predict(self.model, ds, self.device)
         return M.summarize_scores(out["y_true"], out["scores"], fpr=self.cfg.fpr), out
 
-    def evaluate_test(self, test_ds: Any, threshold: float) -> dict[str, float]:
+    def evaluate_test(
+        self,
+        test_ds: Any,
+        threshold: float,
+        *,
+        save_scores_path: str | Path | None = None,
+    ) -> dict[str, float]:
         """Evaluate test ranking metrics and apply ONLY the threshold fitted on validation.
 
         Do not call ``self.evaluate`` here: ``summarize_scores`` also fits a threshold on the
@@ -732,6 +746,10 @@ class Trainer:
             raise ValueError("Validation threshold must not be NaN.")
         out = predict(self.model, test_ds, self.device)
         y_true, scores, amount = out["y_true"], out["scores"], out["amount"]
+        if save_scores_path is not None:
+            sp = Path(save_scores_path)
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(sp, scores=scores, y_true=y_true, amount=amount)
         pr_auc = M.average_precision(y_true, scores)
         roc = M.roc_auc(y_true, scores)
         op = M.operating_point(
@@ -750,14 +768,10 @@ class Trainer:
     # ---- full training run ---------------------------------------------------- #
     def fit(self) -> dict[str, Any]:
         cfg = self.cfg
-        nndf_post_warmup = self._is_nndf and cfg.nnpu_warmup_epochs > 0
-        start_ep = (cfg.nnpu_warmup_epochs + 1) if nndf_post_warmup else (max(cfg.warmup_epochs, cfg.nnpu_warmup_epochs) + 1)
         stopper = EarlyStopper(
-            cfg.patience, cfg.min_delta, start_epoch=start_ep, ignore_before_start=nndf_post_warmup
+            cfg.patience, cfg.min_delta, start_epoch=1, ignore_before_start=False
         )
         best_state: dict[str, torch.Tensor] | None = None
-        warmup_best_val: float | None = None
-        warned_warmup = False
         history: list[dict[str, float]] = []
         stopped_early = False
         reset_peak_memory(self.device)
@@ -778,18 +792,7 @@ class Trainer:
             va, _ = self.evaluate(self.val_ds)
             if self.oracle_scheduler is not None and math.isfinite(va[cfg.monitor]):
                 self.oracle_scheduler.step(va[cfg.monitor])
-            if nndf_post_warmup and epoch <= cfg.nnpu_warmup_epochs:
-                if math.isfinite(va[cfg.monitor]) and (warmup_best_val is None or va[cfg.monitor] > warmup_best_val):
-                    warmup_best_val = float(va[cfg.monitor])
-                improved = False
-            else:
-                if nndf_post_warmup and not warned_warmup and warmup_best_val is not None and va[cfg.monitor] < warmup_best_val:
-                    self.log(
-                        f"[TW-nnDF] WARNING: val_{cfg.monitor}={va[cfg.monitor]:.4f} at post-warmup epoch {epoch} "
-                        f"< warmup best ({warmup_best_val:.4f}); checkpointing only post-warmup epochs."
-                    )
-                    warned_warmup = True
-                improved = stopper.update(va[cfg.monitor], epoch)
+            improved = stopper.update(va[cfg.monitor], epoch)
             if improved:
                 best_state = {k: v.detach().cpu().clone() for k, v in self.model.state_dict().items()}
                 if cfg.save_dir:
@@ -853,7 +856,8 @@ class Trainer:
                     )
 
         return {
-            "best_epoch": stopper.best_epoch, "epochs_run": len(history), "stopped_early": stopped_early,
+            "best_epoch": stopper.best_epoch, "epochs_run": len(history), "early_stop_metric": cfg.monitor,
+            "stopped_early": stopped_early,
             "history": history, "val": val, "val_op": val_op, "val_threshold": thr,
             "nndf_prior_used_mean": nndf_prior_used_mean, "oracle_diag": oracle_diag,
             "train_seconds": time.perf_counter() - t0, "peak_vram_mb": peak_memory_mb(self.device),
@@ -928,13 +932,19 @@ def run_one(
     del dsets, train_ds, val_ds
     gc.collect()
     test_ds = load_phase_datasets(pdir, sampler_cfg, phases=("test",), features_cfg=features_cfg)["test"]
-    test = trainer.evaluate_test(test_ds, fit["val_threshold"])
+    scores_path = (
+        (Path(save_dir) / "test_scores.npz")
+        if save_dir
+        else (Path(cfg.get("paths", {}).get("results_dir", "results")) / "runs" / f"{run_id}_test_scores.npz")
+    )
+    test = trainer.evaluate_test(test_ds, fit["val_threshold"], save_scores_path=scores_path)
+    log(f"[{run_id}] epochs_run={fit['epochs_run']} best_epoch={fit['best_epoch']} early_stop_metric={tcfg.monitor}")
 
     row = {
         "run_id": run_id, "delay": pdir.name, "loss": label, "oracle": oracle, "backbone": backbone,
         "use_temporal": gru_on, "lp_features": lp_on, "seed": tcfg.seed, "in_dim": model.backbone.txn_in[0].in_features,
         "n_params": model.num_parameters(), "prereg_status": PREREG_STATUS,
-        "best_epoch": fit["best_epoch"], "epochs_run": fit["epochs_run"],
+        "best_epoch": fit["best_epoch"], "epochs_run": fit["epochs_run"], "early_stop_metric": tcfg.monitor,
         "val_pr_auc": fit["val"]["pr_auc"], "val_roc_auc": fit["val"]["roc_auc"],
         "test_pr_auc": test["pr_auc"], "test_roc_auc": test["roc_auc"],
         "test_recall_at_fpr": test["recall_at_fpr"],            # recall at validation-fitted threshold

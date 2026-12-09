@@ -78,6 +78,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "delay_ipw_loss": ("src.losses.delay_ipw", "delay_ipw_loss"),
     "lam_from_median_delay": ("src.losses.delay_ipw", "lam_from_median_delay"),
     "TimeWindowNNDFLoss": ("src.losses.tw_nndf", "TimeWindowNNDFLoss"),
+    "AgeAwarePULoss": ("src.losses.tw_nndf", "AgeAwarePULoss"),
     "tw_nndf_loss": ("src.losses.tw_nndf", "tw_nndf_loss"),
     "estimate_class_prior": ("src.losses.tw_nndf", "estimate_class_prior"),
     "HybridTWnnDFLoss": ("src.losses.tw_nndf", "HybridTWnnDFLoss"),

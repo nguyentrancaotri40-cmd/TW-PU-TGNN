@@ -41,7 +41,7 @@ def run(loss, f, y, pnu, age, view, amount):
 def test_n_rows_get_bce_gradient_in_hybrid_but_not_in_pu_only():
     f, y, pnu, age, view, amt = make()
     f = f.clone().requires_grad_(True)
-    run(HybridTWnnDFLoss(0.1), f, y, pnu, age, view, amt).backward()
+    run(HybridTWnnDFLoss(0.1, maturity_window_days=7.0), f, y, pnu, age, view, amt).backward()
     assert (f.grad[pnu == PNU_N].abs() > 0).all()
     f2 = make()[0].clone().requires_grad_(True)
     TimeWindowNNDFLoss(0.1, mode="clamp")(f2, y, pnu, age_days=age, in_train_view=view).backward()
@@ -68,7 +68,10 @@ def test_trusted_u_rows_enter_bce_and_leave_u():
     age = age.clone()
     age[u_idx[:3]] = 20.0  # old and large -> trusted ; the other 3 stay young -> remain U
     f = f.clone().requires_grad_(True)
-    loss = HybridTWnnDFLoss(0.1, mode="clamp", amount_threshold=100.0, amount_min_age_days=10.0)
+    loss = HybridTWnnDFLoss(
+        0.1, mode="clamp", amount_threshold=100.0, amount_min_age_days=10.0,
+        maturity_window_days=7.0, use_age_aware=False,
+    )
     run(loss, f, y, pnu, age, view, amt).backward()
     assert (f.grad[u_idx[:3]].abs() > 0).all()  # trusted: BCE target 0
     assert torch.all(f.grad[u_idx[3:]] == 0)  # still U: clamped PU term, no BCE
@@ -78,7 +81,7 @@ def test_ascent_restores_u_gradient_and_clamp_does_not():
     f, y, pnu, age, view, amt = make(p_logit=5.0, u_logit=-5.0)
     for mode, expect in (("nnpu", True), ("clamp", False)):
         ff = f.clone().requires_grad_(True)
-        loss = HybridTWnnDFLoss(0.1, mode=mode)
+        loss = HybridTWnnDFLoss(0.1, mode=mode, maturity_window_days=7.0, use_age_aware=False)
         run(loss, ff, y, pnu, age, view, amt).backward()
         assert float(loss.last_risks["clamped"]) == 1.0
         assert float(loss.last_risks["ascent"]) == (1.0 if expect else 0.0)
@@ -87,7 +90,7 @@ def test_ascent_restores_u_gradient_and_clamp_does_not():
 
 def test_lambda_pu_zero_equals_plain_bce_on_p_and_n():
     f, y, pnu, age, view, amt = make()
-    out = run(HybridTWnnDFLoss(0.1, lambda_pu=0.0), f, y, pnu, age, view, amt)
+    out = run(HybridTWnnDFLoss(0.1, lambda_pu=0.0, maturity_window_days=7.0), f, y, pnu, age, view, amt)
     keep = pnu != PNU_U
     assert torch.allclose(out, F.binary_cross_entropy_with_logits(f[keep], y[keep]))
 
@@ -96,9 +99,9 @@ def test_cost_sensitive_weights_change_the_pu_term_only_when_enabled():
     f, y, pnu, age, view, amt = make()
     amt2 = amt.clone()
     amt2[pnu == PNU_U] = torch.tensor([1.0, 5.0, 20.0, 40.0, 3.0, 9.0])
-    off = HybridTWnnDFLoss(0.1)
+    off = HybridTWnnDFLoss(0.1, maturity_window_days=7.0)
     assert torch.allclose(run(off, f, y, pnu, age, view, amt), run(off, f, y, pnu, age, view, amt2))
-    on = HybridTWnnDFLoss(0.1, amount_weighted=True, amount_ref=10.0)
+    on = HybridTWnnDFLoss(0.1, amount_weighted=True, amount_ref=10.0, maturity_window_days=7.0)
     assert not torch.allclose(run(on, f, y, pnu, age, view, amt), run(on, f, y, pnu, age, view, amt2))
     assert on.needs_amount and not off.needs_amount
     with pytest.raises(ValueError):
@@ -112,10 +115,10 @@ def _table():
 
 def test_hybrid_accepts_sliding_prior_and_uses_it_for_the_batch_prior():
     f, y, pnu, age, view, amt = make()  # remaining U rows have age 5.0 -> pi = 0.05
-    dyn = HybridTWnnDFLoss(0.5, sliding_prior=_table())
+    dyn = HybridTWnnDFLoss(0.5, sliding_prior=_table(), maturity_window_days=7.0, use_age_aware=False)
     run(dyn, f, y, pnu, age, view, amt)
     assert float(dyn.last_risks["prior_used"]) == pytest.approx(0.05)
-    fixed = HybridTWnnDFLoss(0.5)
+    fixed = HybridTWnnDFLoss(0.5, maturity_window_days=7.0, use_age_aware=False)
     run(fixed, f, y, pnu, age, view, amt)
     assert float(fixed.last_risks["prior_used"]) == pytest.approx(0.5)
 
@@ -124,7 +127,8 @@ def test_sliding_prior_follows_the_age_of_the_u_rows():
     f, y, pnu, age, view, amt = make()
     old = age.clone()
     old[pnu == PNU_U] = 15.0  # bin 1 -> 0.2
-    a, b = HybridTWnnDFLoss(0.5, sliding_prior=_table()), HybridTWnnDFLoss(0.5, sliding_prior=_table())
+    a = HybridTWnnDFLoss(0.5, sliding_prior=_table(), maturity_window_days=7.0, use_age_aware=False)
+    b = HybridTWnnDFLoss(0.5, sliding_prior=_table(), maturity_window_days=7.0, use_age_aware=False)
     run(a, f, y, pnu, age, view, amt)
     run(b, f, y, pnu, old, view, amt)
     assert float(b.last_risks["prior_used"]) == pytest.approx(0.2)
@@ -138,7 +142,10 @@ def test_sliding_prior_ignores_trusted_rows_and_needs_age_days():
     amt[u_idx[:3]] = 500.0
     age = age.clone()
     age[u_idx[:3]] = 15.0  # trusted rows (old+large) would pull pi to 0.2 if they stayed in U
-    loss = HybridTWnnDFLoss(0.5, amount_threshold=100.0, amount_min_age_days=10.0, sliding_prior=_table())
+    loss = HybridTWnnDFLoss(
+        0.5, amount_threshold=100.0, amount_min_age_days=10.0,
+        sliding_prior=_table(), maturity_window_days=7.0, use_age_aware=False,
+    )
     run(loss, f, y, pnu, age, view, amt)
     assert float(loss.last_risks["prior_used"]) == pytest.approx(0.05)  # only the 3 young U rows
     with pytest.raises(ValueError):
@@ -259,7 +266,7 @@ def test_refit_changes_the_pu_term_input():
 
 def test_no_u_in_batch_gives_bce_only_and_complete_risk_keys():
     f, y, pnu, age, view, amt = make(n_u=0)
-    loss = HybridTWnnDFLoss(0.1, sliding_prior=_table())
+    loss = HybridTWnnDFLoss(0.1, sliding_prior=_table(), maturity_window_days=7.0)
     out = run(loss, f.clone().requires_grad_(True), y, pnu, age, view, amt)
     assert torch.isfinite(out) and all(k in loss.last_risks for k in (*KEYS, "bce", "prior_used"))
 
@@ -267,9 +274,9 @@ def test_no_u_in_batch_gives_bce_only_and_complete_risk_keys():
 def test_validation_and_amount_requirement():
     f, y, pnu, age, view, _ = make()
     with pytest.raises(ValueError):
-        HybridTWnnDFLoss(0.1, unlabeled_statuses=("U", "N"))
+        HybridTWnnDFLoss(0.1, unlabeled_statuses=("U", "N"), maturity_window_days=7.0)
     with pytest.raises(ValueError):
-        run(HybridTWnnDFLoss(0.1, amount_threshold=100.0), f, y, pnu, age, view, None)
+        run(HybridTWnnDFLoss(0.1, amount_threshold=100.0, maturity_window_days=7.0), f, y, pnu, age, view, None)
 
 
 def test_tiny_training_loop_with_epoch_refits_is_finite():
@@ -317,13 +324,14 @@ def test_v2_dummy_assertions():
 
     # 1. Defaults must preserve V1.5 behavior.
     batch = make_batch()
-    a = call(HybridTWnnDFLoss(0.05, lambda_pu=0.3), batch)
-    b = call(HybridTWnnDFLoss(0.05, lambda_pu=0.3, bce_pos_weight=1.0, u_conf_filter=False), batch)
+    a = call(HybridTWnnDFLoss(0.05, lambda_pu=0.3, maturity_window_days=7.0), batch)
+    b = call(HybridTWnnDFLoss(0.05, lambda_pu=0.3, bce_pos_weight=1.0, u_conf_filter=False, maturity_window_days=7.0), batch)
     assert torch.equal(a, b)
 
     # 2. pos_weight must match BCEWithLogitsLoss on the BCE population.
     logits, y, pnu, age, view = make_batch()
-    loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.0, bce_pos_weight=3.0)
+    age[pnu != PNU_U_local] = 10.0
+    loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.0, bce_pos_weight=3.0, maturity_window_days=7.0)
     actual = call(loss_fn, (logits, y, pnu, age, view))
     keep = pnu != PNU_U_local
     expected = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(3.0))(logits[keep], y[keep].float())
@@ -333,7 +341,7 @@ def test_v2_dummy_assertions():
     batch = make_batch(u_logit=0.0)
     logits, y, pnu, age, view = batch
     logits = logits.clone().requires_grad_(True)
-    loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.5, u_conf_filter=True)
+    loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.5, u_conf_filter=True, maturity_window_days=7.0, use_age_aware=False)
     out = call(loss_fn, (logits, y, pnu, age, view))
     assert torch.isfinite(out)
     out.backward()
@@ -349,7 +357,7 @@ def test_v2_dummy_assertions():
     u_idx = (pnu == PNU_U_local).nonzero().squeeze(1)
     logits[u_idx[:2]] = 3.0
     logits[u_idx[2:4]] = -3.0
-    loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.5, u_conf_filter=True)
+    loss_fn = HybridTWnnDFLoss(0.05, lambda_pu=0.5, u_conf_filter=True, maturity_window_days=7.0, use_age_aware=False)
     _ = call(loss_fn, (logits, y, pnu, age, view))
     assert abs(float(loss_fn.last_risks["u_kept_frac"]) - 4 / 6) < 1e-6
 

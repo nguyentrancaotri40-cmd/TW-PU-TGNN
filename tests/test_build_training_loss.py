@@ -64,14 +64,15 @@ def test_pu_only_ignores_hybrid_keys_without_crashing():
     assert type(fn) is TimeWindowNNDFLoss
 
 
-@pytest.mark.parametrize("prior_mode,expect_dynamic", [("sliding_window", False), ("sliding_dynamic", True)])
-def test_hybrid_builds_with_and_without_sliding_prior(prior_mode, expect_dynamic):
+@pytest.mark.parametrize("prior_mode", ["sliding_window", "sliding_dynamic"])
+def test_hybrid_builds_with_and_without_sliding_prior(prior_mode):
     params = {"variant": "hybrid", "unlabeled_statuses": ["U"], "mode": "nnpu", "lambda_pu": 0.3,
               "prior_mode": prior_mode, "amount_weighted": True, "amount_aware": True,
               "calibration": {"enabled": True, "max_samples": 1000}}
     fn, info = build("tw_nndf", params)
     assert isinstance(fn, HybridTWnnDFLoss) and fn.needs_amount and fn.lambda_pu == 0.3
-    assert (fn.sliding_prior is not None) is expect_dynamic and fn.calibrator is not None
+    assert fn.use_age_aware is True and fn.age_aware_pu is not None
+    assert fn.sliding_prior is None and fn.calibrator is not None
     ds = fake_train_ds().data[TXN]
     k = 256
     out = fn(torch.randn(k), ds.y_obs[:k], ds.pnu[:k],

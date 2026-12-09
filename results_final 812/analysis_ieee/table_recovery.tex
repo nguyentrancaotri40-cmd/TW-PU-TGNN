@@ -1,0 +1,26 @@
+\begin{table}[t]
+\centering
+\caption{Recovery Ratio $=(S_{\mathrm{method}}-S_{\mathrm{A0}})/(S_{\mathrm{oracle}}-S_{\mathrm{A0}})$, sign-flipped for lower-is-better metrics. n/r: the oracle--A0 gap lies inside the 95\% CI of A0, ratio not reported. Values are not clipped (can be $<0$ or $>1$). Pre-registration status: unfrozen (exploratory).}
+\label{tab:recovery}
+\begin{tabular}{llcc}
+\toprule
+Delay & Method & RR PR-AUC & RR EFL ratio \\
+\midrule
+delay\_high & Maturity Masking + LP feat. [gat] & n/r & n/r \\
+delay\_high & Delay-IPW + LP feat. [gat] & n/r & n/r \\
+delay\_high & TW-nnDF + LP feat. [gat] & n/r & n/r \\
+delay\_high & Maturity Masking + LP feat. & n/r & n/r \\
+delay\_high & Delay-IPW + LP feat. & n/r & n/r \\
+delay\_high & TW-nnDF + LP feat. & n/r & n/r \\
+delay\_low & Maturity Masking + LP feat. [gat] & n/r & n/r \\
+delay\_low & Delay-IPW + LP feat. [gat] & n/r & n/r \\
+delay\_low & TW-nnDF + LP feat. [gat] & n/r & n/r \\
+delay\_low & Maturity Masking + LP feat. & -0.24 & n/r \\
+delay\_low & Delay-IPW + LP feat. & -0.57 & n/r \\
+delay\_low & TW-nnDF + LP feat. & -0.34 & n/r \\
+delay\_very\_high & Maturity Masking + LP feat. & n/r & n/r \\
+delay\_very\_high & Delay-IPW + LP feat. & n/r & n/r \\
+delay\_very\_high & TW-nnDF + LP feat. & n/r & n/r \\
+\bottomrule
+\end{tabular}
+\end{table}

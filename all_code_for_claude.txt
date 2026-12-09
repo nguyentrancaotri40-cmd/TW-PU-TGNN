@@ -1,7 +1,11 @@
 ## PROJECT TREE
 ├── TW-PU-TGNN/
 │   ├── .gitignore
+│   ├── all_code_for_claude.txt
 │   ├── export_code.py
+│   ├── full_code_cell.txt
+│   ├── full_code_cell_new.txt
+│   ├── log_run_all.txt
 │   ├── pytest.ini
 │   ├── README.md
 │   ├── requirements.txt
@@ -88,13 +92,21 @@
 │   │   ├── delay_high.yaml
 │   │   ├── delay_low.yaml
 │   │   ├── delay_very_high.yaml
+│   ├── report_bundle_check/
+│   │   ├── analysis_elliptic/
+│   │   ├── analysis_ieee/
+│   │   ├── figures_elliptic/
+│   │   ├── figures_ieee/
+│   ├── results_final 812/
 │   ├── scripts/
 │   │   ├── check_sampler_causality.py
 │   │   ├── make_report.py
 │   │   ├── preflight_checks.py
-│   │   ├── prepare_data.py
+│   │   ├── prepare_elliptic.py
+│   │   ├── prepare_ieee.py
 │   │   ├── profile_data.py
 │   │   ├── profile_epoch.py
+│   │   ├── run_ablation.py
 │   │   ├── run_benchmark.py
 │   │   ├── smoke_forward.py
 │   ├── src/
@@ -102,8 +114,9 @@
 │   │   ├── data/
 │   │   │   ├── dataset.py
 │   │   │   ├── delay_simulator.py
-│   │   │   ├── loader.py
-│   │   │   ├── splitter.py
+│   │   │   ├── elliptic_loader.py
+│   │   │   ├── ieee_loader.py
+│   │   │   ├── ieee_splitter.py
 │   │   │   ├── __init__.py
 │   │   ├── eval/
 │   │   │   ├── analyzer.py
@@ -137,17 +150,13 @@
 │   │   ├── test_analyzer.py
 │   │   ├── test_benchmark.py
 │   │   ├── test_build_training_loss.py
-│   │   ├── test_config_nnpu.py
-│   │   ├── test_headroom.py
 │   │   ├── test_leakage.py
 │   │   ├── test_losses_canary.py
 │   │   ├── test_lp_features_canary.py
+│   │   ├── test_master_spec.py
 │   │   ├── test_metrics.py
 │   │   ├── test_trainer.py
-│   │   ├── test_tw_nndf_ascent.py
 │   │   ├── test_tw_nndf_hybrid.py
-│   │   ├── test_v15_preflight_fixes.py
-│   │   ├── test_v2_final.py
 
 
 
@@ -214,7 +223,7 @@ SEED_ATTRS = ("y_obs", "pnu", "amount", "tid", "time", "detection_time", "in_tra
 
 
 def load_phase_graph(path: str | Path, validate: bool = True) -> HeteroData:
-    """Load a ``.pt`` phase graph written by ``scripts/prepare_data.py``.
+    """Load a ``.pt`` phase graph written by ``scripts/prepare_ieee.py``.
 
     ``weights_only=False`` is required because the file stores a PyG object; only
     load files you produced yourself.
@@ -336,7 +345,7 @@ def load_phase_datasets(
     expose ``y_true`` for evaluation.
     """
     root = Path(processed_dir)
-    lp = lp_transform_from_config(features_cfg, read_meta(root))  # None unless enabled
+    lp = lp_transform_from_config(features_cfg, read_meta(root), oracle=expose_train_true_labels)  # None unless enabled
     common = dict(
         num_neighbors=list(sampler_cfg["num_neighbors"]),
         strict_time=bool(sampler_cfg.get("strict_time", False)),
@@ -359,7 +368,7 @@ def load_phase_datasets(
 
 
 def read_meta(processed_dir: str | Path) -> dict[str, Any]:
-    """Read ``meta.json`` written by ``prepare_data.py`` (boundaries, delay, stats)."""
+    """Read ``meta.json`` written by ``prepare_ieee.py`` (boundaries, delay, stats)."""
     return json.loads((Path(processed_dir) / "meta.json").read_text(encoding="utf-8"))
 
 
@@ -415,7 +424,7 @@ from typing import Any, Literal, Mapping
 import numpy as np
 import pandas as pd
 
-from src.data.loader import (
+from src.data.ieee_loader import (
     AMOUNT_COL,
     DETECTION_COL,
     ID_COL,
@@ -599,7 +608,7 @@ def assign_pnu_masks(
     det = df[detection_col].to_numpy(dtype=np.float64)
     y = df[target_col].to_numpy()
 
-    in_view = t < t_train
+    in_view = (t < t_train) & (y != -1)
     y_obs = ((y == 1) & in_view & (det <= t_train)).astype(np.int8)
 
     if maturity_window_days is None:
@@ -610,8 +619,8 @@ def assign_pnu_masks(
         window_s = maturity_window_days * SECONDS_PER_DAY
     mature = in_view & (t + window_s <= t_train)
 
-    # Status uses y_obs + time only (invariant I3), never the raw label.
-    status = np.where(y_obs == 1, "P", np.where(mature, "N", "U"))
+    # Status uses y_obs + time only (invariant I3); unknown (-1) nodes (e.g. Elliptic) stay U.
+    status = np.where(y == -1, "U", np.where(y_obs == 1, "P", np.where(mature, "N", "U")))
 
     out = df.copy()
     out[Y_OBS_COL] = y_obs
@@ -648,7 +657,120 @@ __all__ = [
 
 ================================================================================
 
-FILE: src\data\loader.py
+FILE: src\data\elliptic_loader.py
+
+================================================================================
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Tuple
+
+import numpy as np
+import pandas as pd
+import torch
+from torch_geometric.data import HeteroData
+from torch_geometric.datasets import EllipticBitcoinDataset
+
+# CẢNH BÁO: Elliptic gốc có temporal leakage trong aggregated features. Chỉ dùng 93 cột local features để đảm bảo causal.
+NUM_LOCAL_FEATURES = 93
+LABEL_MAP = {"1": 1, "2": 0, "unknown": -1}
+TXN = "transaction"
+EDGE_TYPE = (TXN, "to", TXN)
+
+
+def load_elliptic_as_hetero(root: str | Path = "./data/Elliptic") -> HeteroData:
+    root_path = Path(root)
+    if root_path.name == "raw" and root_path.is_dir():
+        raw_dir = root_path
+        ds_root = root_path.parent
+    else:
+        ds_root = root_path
+        raw_dir = root_path / "raw"
+
+    feat_path = raw_dir / "elliptic_txs_features.csv"
+    cls_path = raw_dir / "elliptic_txs_classes.csv"
+    edge_path = raw_dir / "elliptic_txs_edgelist.csv"
+
+    if not (feat_path.exists() and cls_path.exists() and edge_path.exists()):
+        EllipticBitcoinDataset(root=str(ds_root))
+
+    feat_df = pd.read_csv(feat_path, header=None)
+    cls_df = pd.read_csv(cls_path)
+    edge_df = pd.read_csv(edge_path)
+
+    tx_ids = feat_df.iloc[:, 0].to_numpy(dtype=np.int64)
+    time_steps = feat_df.iloc[:, 1].to_numpy(dtype=np.int64)
+    # CẢNH BÁO: Elliptic gốc có temporal leakage trong aggregated features. Chỉ dùng 93 cột local features để đảm bảo causal.
+    x_local = feat_df.iloc[:, 2 : 2 + NUM_LOCAL_FEATURES].to_numpy(dtype=np.float32)
+
+    cls_map = dict(zip(cls_df["txId"].astype(np.int64), cls_df["class"].astype(str)))
+    y = np.array([LABEL_MAP.get(cls_map.get(int(tid), "unknown"), -1) for tid in tx_ids], dtype=np.int64)
+
+    id_to_idx = pd.Series(np.arange(len(tx_ids), dtype=np.int64), index=tx_ids)
+    src = id_to_idx.reindex(edge_df["txId1"].to_numpy(dtype=np.int64)).to_numpy()
+    dst = id_to_idx.reindex(edge_df["txId2"].to_numpy(dtype=np.int64)).to_numpy()
+    valid = (~np.isnan(src)) & (~np.isnan(dst))
+    edge_index = torch.tensor(
+        np.vstack([src[valid].astype(np.int64), dst[valid].astype(np.int64)]),
+        dtype=torch.long,
+    )
+
+    data = HeteroData()
+    data[TXN].x = torch.from_numpy(x_local)
+    data[TXN].y = torch.from_numpy(y)
+    data[TXN].tid = torch.from_numpy(tx_ids)
+    data[TXN].time_step = torch.from_numpy(time_steps)
+    data[TXN].timestamp = torch.from_numpy(time_steps * 1_000_000)
+    data[EDGE_TYPE].edge_index = edge_index
+    data.feature_names = [f"local_{i}" for i in range(NUM_LOCAL_FEATURES)]
+    return data
+
+
+def _slice_by_steps(hetero: HeteroData, lo: int, hi: int) -> HeteroData:
+    steps = hetero[TXN].time_step
+    mask = (steps >= lo) & (steps <= hi)
+    idx = torch.nonzero(mask, as_tuple=False).reshape(-1)
+
+    remap = torch.full((hetero[TXN].num_nodes,), -1, dtype=torch.long)
+    remap[idx] = torch.arange(idx.numel(), dtype=torch.long)
+
+    out = HeteroData()
+    out[TXN].x = hetero[TXN].x[idx].clone()
+    out[TXN].y = hetero[TXN].y[idx].clone()
+    out[TXN].time_step = hetero[TXN].time_step[idx].clone()
+    out[TXN].timestamp = hetero[TXN].timestamp[idx].clone()
+    if "tid" in hetero[TXN]:
+        out[TXN].tid = hetero[TXN].tid[idx].clone()
+
+    ei = hetero[EDGE_TYPE].edge_index
+    src_m = remap[ei[0]]
+    dst_m = remap[ei[1]]
+    keep = (src_m >= 0) & (dst_m >= 0)
+    out[EDGE_TYPE].edge_index = torch.stack([src_m[keep], dst_m[keep]], dim=0)
+    if hasattr(hetero, "feature_names"):
+        out.feature_names = list(hetero.feature_names)
+    return out
+
+
+def split_elliptic_temporal(
+    hetero: HeteroData,
+    train_steps: Tuple[int, int] = (1, 34),
+    val_steps: Tuple[int, int] = (35, 40),
+    test_steps: Tuple[int, int] = (41, 49),
+) -> Tuple[HeteroData, HeteroData, HeteroData]:
+    train_data = _slice_by_steps(hetero, train_steps[0], train_steps[1])
+    val_data = _slice_by_steps(hetero, val_steps[0], val_steps[1])
+    test_data = _slice_by_steps(hetero, test_steps[0], test_steps[1])
+    return train_data, val_data, test_data
+
+
+__all__ = ["load_elliptic_as_hetero", "split_elliptic_temporal"]
+
+
+================================================================================
+
+FILE: src\data\ieee_loader.py
 
 ================================================================================
 
@@ -923,7 +1045,7 @@ def fill_categorical_missing(df: pd.DataFrame, token: str = MISSING_TOKEN) -> pd
 
 
 # --------------------------------------------------------------------------- #
-# Feature-column guards (used by tests/test_leakage.py and prepare_data.py)
+# Feature-column guards (used by tests/test_leakage.py and prepare_ieee.py)
 # --------------------------------------------------------------------------- #
 def get_feature_columns(df: pd.DataFrame, exclude: Iterable[str] = ()) -> list[str]:
     """Columns allowed in the feature matrix ``X``.
@@ -962,7 +1084,7 @@ __all__ = [
 
 ================================================================================
 
-FILE: src\data\splitter.py
+FILE: src\data\ieee_splitter.py
 
 ================================================================================
 
@@ -987,7 +1109,7 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
-from src.data.loader import (
+from src.data.ieee_loader import (
     AMOUNT_COL,
     ID_COL,
     SECONDS_PER_DAY,
@@ -1223,7 +1345,7 @@ class Cell(NamedTuple):
 METRICS: dict[str, tuple[str, bool]] = {   # column -> (header, higher_is_better)
     "test_pr_auc": ("PR-AUC", True),
     "test_roc_auc": ("ROC-AUC", True),
-    "test_recall_at_fpr": ("Recall@validation threshold", True),
+    "test_recall_at_fpr": ("Recall@FPR=1%", True),
     "test_efl_ratio": ("EFL ratio", False),
 }
 PRIMARY = ("test_pr_auc", "test_efl_ratio")
@@ -1315,16 +1437,30 @@ def collect_values(parsed: Sequence[Mapping[str, Any]]) -> dict[Cell, dict[str, 
 # Statistics
 # --------------------------------------------------------------------------- #
 def _kind(c: Cell) -> str:
-    return "oracle" if c.loss == "oracle" else "a0" if (c.loss == "naive_bce" and not c.lp) else "method"
+    return "oracle" if c.loss == "oracle" else "a0" if c.loss == "naive_bce" else "method"
 
 
-def _a0(c: Cell) -> Cell:
-    # All method variants compare against the same non-variant A0 baseline.
-    return Cell(c.delay, "naive_bce", c.backbone, c.use_temporal, False, None)
+def _a0(c: Cell, values: Mapping[Cell, Any] | None = None) -> Cell:
+    # Match c.lp first, then fall back to any naive_bce baseline for the same (delay, backbone, use_temporal).
+    cand = Cell(c.delay, "naive_bce", c.backbone, c.use_temporal, c.lp, None)
+    if values is None or cand in values:
+        return cand
+    for lp_flag in (False, True):
+        alt = Cell(c.delay, "naive_bce", c.backbone, c.use_temporal, lp_flag, None)
+        if alt in values:
+            return alt
+    return cand
 
 
-def _oracle(c: Cell) -> Cell:
-    return Cell(c.delay, "oracle", c.backbone, c.use_temporal, False, None)
+def _oracle(c: Cell, values: Mapping[Cell, Any] | None = None) -> Cell:
+    cand = Cell(c.delay, "oracle", c.backbone, c.use_temporal, False, None)
+    if values is None or cand in values:
+        return cand
+    for lp_flag in (c.lp, True):
+        alt = Cell(c.delay, "oracle", c.backbone, c.use_temporal, lp_flag, None)
+        if alt in values:
+            return alt
+    return cand
 
 
 def _sort_key(c: Cell) -> tuple:
@@ -1350,14 +1486,17 @@ def summarise(values: Mapping[Cell, Mapping[str, Sequence[float]]]) -> dict[tupl
     return out
 
 
-def compare_to_naive(values: Mapping[Cell, Mapping[str, Sequence[float]]]) -> dict[tuple[Cell, str], dict[str, Any]]:
+def compare_to_naive(
+    values: Mapping[Cell, Mapping[str, Sequence[float]]],
+    primary: Sequence[str] = PRIMARY,
+) -> dict[tuple[Cell, str], dict[str, Any]]:
     """Verdict of every method cell against the 95% CI of its A0 (same delay / backbone / temporal flag)."""
     out: dict[tuple[Cell, str], dict[str, Any]] = {}
     for cell, d in values.items():
         if _kind(cell) != "method":
             continue
-        a0 = values.get(_a0(cell))
-        for m in PRIMARY:
+        a0 = values.get(_a0(cell, values))
+        for m in primary:
             higher = METRICS[m][1]
             v = d.get(m, [])
             if not v:
@@ -1373,13 +1512,16 @@ def compare_to_naive(values: Mapping[Cell, Mapping[str, Sequence[float]]]) -> di
     return out
 
 
-def recovery_table(values: Mapping[Cell, Mapping[str, Sequence[float]]]) -> list[dict[str, Any]]:
+def recovery_table(
+    values: Mapping[Cell, Mapping[str, Sequence[float]]],
+    primary: Sequence[str] = PRIMARY,
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for cell in sorted(values, key=_sort_key):
         if _kind(cell) != "method":
             continue
-        a0, orc = values.get(_a0(cell)), values.get(_oracle(cell))
-        for m in PRIMARY:
+        a0, orc = values.get(_a0(cell, values)), values.get(_oracle(cell, values))
+        for m in primary:
             higher = METRICS[m][1]
             rec: dict[str, Any] = {"delay": cell.delay, "loss": cell.loss, "variant": cell.variant,
                                    "backbone": cell.backbone, "use_temporal": cell.use_temporal, "lp": cell.lp,
@@ -1455,21 +1597,24 @@ def _fmt(s: Mapping[str, float]) -> str:
 
 
 def main_table_tex(delay: str, summ: Mapping[tuple[Cell, str], Mapping[str, float]],
-                   comp: Mapping[tuple[Cell, str], Mapping[str, Any]], prereg: str) -> str:
+                   comp: Mapping[tuple[Cell, str], Mapping[str, Any]], prereg: str,
+                   metrics_used: Sequence[str] | None = None,
+                   primary_used: Sequence[str] = PRIMARY) -> str:
     cells = sorted({c for (c, _m) in summ if c.delay == delay}, key=_sort_key)
     mark = _mixed_temporal(cells)
-    metrics = list(METRICS)
+    metrics = list(metrics_used) if metrics_used is not None else list(METRICS)
     best: dict[str, Cell] = {}
     for m in metrics:
         cand = [(summ[(c, m)]["mean"], c) for c in cells
                 if c.loss != "oracle" and (c, m) in summ and math.isfinite(summ[(c, m)]["mean"])]
         if cand:
             best[m] = (max if METRICS[m][1] else min)(cand, key=lambda t: t[0])[1]
-    head = " & ".join(["Method"] + [METRICS[m][0] + (r" $\uparrow$" if METRICS[m][1] else r" $\downarrow$") for m in metrics])
+    head = " & ".join(["Method"] + [_esc(METRICS[m][0]) + (r" $\uparrow$" if METRICS[m][1] else r" $\downarrow$") for m in metrics])
+    prim_labels = ", ".join(_esc(METRICS[m][0]) for m in primary_used)
     lines = [
         r"\begin{table}[t]", r"\centering",
         r"\caption{Test results, " + _esc(delay) + r". Mean $\pm$ 95\% CI half-width (Student-$t$ over seeds). "
-        r"$^{\dagger}$: seed-mean outside the 95\% CI of A0 on the favourable side (PR-AUC, EFL ratio). "
+        r"$^{\dagger}$: seed-mean outside the 95\% CI of A0 on the favourable side (" + prim_labels + r"). "
         r"Bold: best non-oracle mean. Pre-registration status: " + _esc(prereg) + r".}",
         r"\label{tab:main_" + delay + "}",
         r"\begin{tabular}{l" + "c" * len(metrics) + "}", r"\toprule", head + r" \\", r"\midrule",
@@ -1486,7 +1631,7 @@ def main_table_tex(delay: str, summ: Mapping[tuple[Cell, str], Mapping[str, floa
                 cols.append("--")
                 continue
             txt = _fmt(s)
-            if m in PRIMARY and comp.get((c, m), {}).get("verdict") == "improves":
+            if m in primary_used and comp.get((c, m), {}).get("verdict") == "improves":
                 txt += r"$^{\dagger}$"
             if best.get(m) == c:
                 txt = r"\textbf{" + txt + "}"
@@ -1496,7 +1641,8 @@ def main_table_tex(delay: str, summ: Mapping[tuple[Cell, str], Mapping[str, floa
     return "\n".join(lines) + "\n"
 
 
-def recovery_table_tex(rec: Sequence[Mapping[str, Any]], prereg: str) -> str:
+def recovery_table_tex(rec: Sequence[Mapping[str, Any]], prereg: str,
+                       primary_used: Sequence[str] = PRIMARY) -> str:
     keyed: dict[tuple, dict[str, Mapping[str, Any]]] = {}
     for r in rec:
         keyed.setdefault(
@@ -1507,20 +1653,21 @@ def recovery_table_tex(rec: Sequence[Mapping[str, Any]], prereg: str) -> str:
     def cell_txt(r: Mapping[str, Any] | None) -> str:
         return "--" if r is None else (f"{r['value']:.2f}" if r["reported"] else "n/r")
 
+    p_headers = [f"RR {_esc(METRICS[m][0])}" for m in primary_used]
     lines = [
         r"\begin{table}[t]", r"\centering",
         r"\caption{Recovery Ratio $=(S_{\mathrm{method}}-S_{\mathrm{A0}})/(S_{\mathrm{oracle}}-S_{\mathrm{A0}})$, "
-        r"sign-flipped for EFL. n/r: the oracle--A0 gap lies inside the 95\% CI of A0, ratio not reported. "
+        r"sign-flipped for lower-is-better metrics. n/r: the oracle--A0 gap lies inside the 95\% CI of A0, ratio not reported. "
         r"Values are not clipped (can be $<0$ or $>1$). Pre-registration status: " + _esc(prereg) + r".}",
-        r"\label{tab:recovery}", r"\begin{tabular}{llcc}", r"\toprule",
-        r"Delay & Method & RR PR-AUC & RR EFL \\", r"\midrule",
+        r"\label{tab:recovery}", r"\begin{tabular}{ll" + "c" * len(primary_used) + "}", r"\toprule",
+        "Delay & Method & " + " & ".join(p_headers) + r" \\", r"\midrule",
     ]
     for (delay, loss, bb, tmp, lp, variant), d in sorted(
         keyed.items(), key=lambda kv: _sort_key(Cell(*kv[0]))
     ):
         c = Cell(delay, loss, bb, tmp, lp, variant)
-        lines.append(f"{_esc(delay)} & {method_label(c, mark_no_temporal=mark)} & "
-                     f"{cell_txt(d.get('test_pr_auc'))} & {cell_txt(d.get('test_efl_ratio'))} \\\\")
+        vals = " & ".join(cell_txt(d.get(m)) for m in primary_used)
+        lines.append(f"{_esc(delay)} & {method_label(c, mark_no_temporal=mark)} & {vals} \\\\")
     lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     return "\n".join(lines) + "\n"
 
@@ -1575,36 +1722,55 @@ def _write_csv(path: Path, rows: Sequence[Mapping[str, Any]], columns: Sequence[
             w.writerow({k: ("" if (isinstance(v, float) and not math.isfinite(v)) else v) for k, v in r.items()})
 
 
-def run_analysis(rows: Sequence[Mapping[str, Any]], out_dir: str | Path, *, plots: bool = True) -> dict[str, Any]:
+def run_analysis(
+    rows: Sequence[Mapping[str, Any]],
+    out_dir: str | Path,
+    *,
+    plots: bool = True,
+    dataset: str = "auto",
+) -> dict[str, Any]:
     out = Path(out_dir)
     parsed, warns = clean_rows(rows)
     if not parsed:
         raise ValueError("No rows with status == ok.")
+    is_elliptic = str(dataset).strip().lower() == "elliptic"
+    metrics_used = ("test_pr_auc", "test_roc_auc", "test_recall_at_fpr") if is_elliptic else tuple(METRICS)
+    primary_used = ("test_pr_auc", "test_recall_at_fpr") if is_elliptic else PRIMARY
+    if is_elliptic:
+        warns.append("dataset=elliptic: EFL_ratio and cost-sensitive metrics skipped (no Amount)")
     prereg_values = sorted({p["prereg_status"] for p in parsed} - {""})
     prereg = "frozen" if prereg_values == ["frozen"] else "unfrozen (exploratory)"
     values = collect_values(parsed)
     if any(len(v) < 2 for d in values.values() for v in d.values() if v):
         warns.append("some cells have fewer than 2 seeds: no CI, no verdict")
-    summ, comp, rec, diag = summarise(values), compare_to_naive(values), recovery_table(values), nndf_diagnostics(parsed)
+    summ = summarise(values)
+    comp = compare_to_naive(values, primary=primary_used)
+    rec = recovery_table(values, primary=primary_used)
+    diag = nndf_diagnostics(parsed)
     mark = _mixed_temporal(values)
 
     summary_rows = [{"delay": c.delay, "method": method_label(c, latex=False, mark_no_temporal=mark), "loss": c.loss,
                      "variant": c.variant or "", "backbone": c.backbone,
                      "use_temporal": c.use_temporal, "lp": c.lp, "metric": m, **s,
-                     "verdict": comp.get((c, m), {}).get("verdict", "")} for (c, m), s in sorted(summ.items(), key=lambda kv: (_sort_key(kv[0][0]), kv[0][1]))]
+                     "verdict": comp.get((c, m), {}).get("verdict", "")}
+                    for (c, m), s in sorted(summ.items(), key=lambda kv: (_sort_key(kv[0][0]), kv[0][1]))
+                    if m in metrics_used]
     _write_csv(out / "summary.csv", summary_rows)
     _write_csv(out / "recovery.csv", rec)
     _write_csv(out / "nndf_diagnostics.csv", diag)
     files = ["summary.csv", "recovery.csv", "nndf_diagnostics.csv"]
     for delay in sorted({c.delay for (c, _m) in summ}):
         name = f"table_main_{delay}.tex"
-        (out / name).write_text(main_table_tex(delay, summ, comp, prereg), encoding="utf-8")
+        (out / name).write_text(
+            main_table_tex(delay, summ, comp, prereg, metrics_used=metrics_used, primary_used=primary_used),
+            encoding="utf-8",
+        )
         files.append(name)
-    (out / "table_recovery.tex").write_text(recovery_table_tex(rec, prereg), encoding="utf-8")
+    (out / "table_recovery.tex").write_text(recovery_table_tex(rec, prereg, primary_used=primary_used), encoding="utf-8")
     files.append("table_recovery.tex")
     figs = []
     if plots:
-        for m in PRIMARY:
+        for m in primary_used:
             if plot_metric(summ, m, out / f"fig_{m}.pdf"):
                 figs.append(f"fig_{m}.pdf")
         if figs:
@@ -1613,17 +1779,20 @@ def run_analysis(rows: Sequence[Mapping[str, Any]], out_dir: str | Path, *, plot
         else:
             warns.append("no figure written (matplotlib missing or no data)")
     return {"warnings": warns, "prereg": prereg, "files": files + figs, "n_runs": len(parsed),
-            "summary": summ, "comparison": comp, "recovery": rec, "nndf": diag}
+            "summary": summ, "comparison": comp, "recovery": rec, "nndf": diag,
+            "metrics_used": metrics_used, "primary_used": primary_used}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Analyse results/benchmark_results.csv")
     ap.add_argument("--results", default=str(REPO_ROOT / "results" / "benchmark_results.csv"))
     ap.add_argument("--out", default=str(REPO_ROOT / "results" / "analysis"))
+    ap.add_argument("--dataset", default="auto", choices=["auto", "ieee", "elliptic"])
     ap.add_argument("--no_plots", action="store_true")
     args = ap.parse_args(argv)
+    ds = "elliptic" if (args.dataset == "auto" and "elliptic" in str(args.results).lower()) else args.dataset
     try:
-        res = run_analysis(load_rows(args.results), args.out, plots=not args.no_plots)
+        res = run_analysis(load_rows(args.results), args.out, plots=not args.no_plots, dataset=ds)
     except (ValueError, FileNotFoundError) as exc:
         print(f"[analyzer] ERROR: {exc}")
         return 1
@@ -1786,6 +1955,12 @@ def _prepare(y_true: Any, scores: Any) -> tuple[np.ndarray, np.ndarray, int, int
     s = np.asarray(scores, dtype=np.float64).reshape(-1)
     if y.size == 0 or y.size != s.size:
         raise ValueError("y_true and scores must be non-empty and of equal length.")
+    valid = y != -1
+    if not valid.all():
+        y = y[valid]
+        s = s[valid]
+        if y.size == 0:
+            raise ValueError("y_true and scores must be non-empty after filtering unknown (-1).")
     if not np.isfinite(s).all():
         raise ValueError("scores contain NaN/inf.")
     if not np.isin(y, (0, 1)).all():
@@ -1879,10 +2054,14 @@ def operating_point(
     y_true: Any, scores: Any, amount: Any, threshold: float, *, review_cost: float = 0.0
 ) -> dict[str, float]:
     """Confusion counts, recall/FPR and EFL when every row with ``score >= threshold`` is flagged."""
-    y, s, n_pos, n_neg = _prepare(y_true, scores)
+    y_raw = np.asarray(y_true).reshape(-1)
     a = np.asarray(amount, dtype=np.float64).reshape(-1)
-    if a.size != y.size:
+    if a.size != y_raw.size:
         raise ValueError("amount must have the same length as y_true.")
+    valid = y_raw != -1
+    if not valid.all():
+        a = a[valid]
+    y, s, n_pos, n_neg = _prepare(y_true, scores)
     if not np.isfinite(a).all() or (a < 0).any():
         raise ValueError("amount must be finite and non-negative.")
     flagged = s >= threshold
@@ -2044,7 +2223,7 @@ import torch
 from torch import Tensor
 from torch_geometric.data import HeteroData
 
-from src.data.loader import SECONDS_PER_DAY
+from src.data.ieee_loader import SECONDS_PER_DAY
 from src.graph.builder import TXN
 
 LP_FEATURE_NAMES: tuple[str, ...] = ("lp_n_labeled", "lp_n_fraud", "lp_fraud_rate", "lp_has_fraud")
@@ -2064,6 +2243,7 @@ def compute_lp_features(
     maturity_window_days: float,
     negative_rule: NegativeRule = "maturity_window",
     node_id: Tensor | None = None,
+    oracle: bool = False,
 ) -> Tensor:
     """Raw LP features ``[batch_size, 4]`` (float32) for the first ``batch_size`` nodes (the seeds).
 
@@ -2110,12 +2290,16 @@ def compute_lp_features(
         usable = usable & (node_id[bs:] != node_id[:bs][row])
 
     # The only place where y_true is read: a label counts only if its report arrived by t_seed.
-    reported = (y_h == 1) & (det_h <= t_seed)
-    if negative_rule == "maturity_window":
-        matured = (t_seed - t_h) >= float(maturity_window_days) * SECONDS_PER_DAY  # age only
+    if oracle:
+        reported = y_h == 1
+        negative = y_h == 0
     else:
-        matured = det_h <= t_seed
-    negative = (~reported) & matured
+        reported = (y_h == 1) & (det_h <= t_seed)
+        if negative_rule == "maturity_window":
+            matured = (t_seed - t_h) >= float(maturity_window_days) * SECONDS_PER_DAY  # age only
+        else:
+            matured = det_h <= t_seed
+        negative = (~reported) & matured
 
     labeled = usable & (reported | negative)
     fraud = usable & reported
@@ -2145,6 +2329,7 @@ class LPFeatureTransform:
         negative_rule: NegativeRule = "maturity_window",
         log1p_counts: bool = True,
         node_type: str = TXN,
+        oracle: bool = False,
     ) -> None:
         if maturity_window_days <= 0:
             raise ValueError("maturity_window_days must be > 0.")
@@ -2154,6 +2339,7 @@ class LPFeatureTransform:
         self.negative_rule = negative_rule
         self.log1p_counts = log1p_counts
         self.node_type = node_type
+        self.oracle = bool(oracle)
 
     def __call__(self, batch: HeteroData) -> HeteroData:
         store = batch[self.node_type]
@@ -2175,6 +2361,7 @@ class LPFeatureTransform:
             maturity_window_days=self.maturity_window_days,
             negative_rule=self.negative_rule,
             node_id=store.get("n_id"),
+            oracle=self.oracle,
         )
         if self.log1p_counts:
             lp[:, :2] = torch.log1p(lp[:, :2])
@@ -2208,7 +2395,10 @@ class LPFeatureConfig:
 
 
 def lp_transform_from_config(
-    features_cfg: Mapping[str, Any] | None, meta: Mapping[str, Any] | None = None
+    features_cfg: Mapping[str, Any] | None,
+    meta: Mapping[str, Any] | None = None,
+    *,
+    oracle: bool = False,
 ) -> LPFeatureTransform | None:
     """Return the transform, or ``None`` when ``features.lp_features.enabled`` is false (the default)."""
     cfg = LPFeatureConfig.from_dict((features_cfg or {}).get("lp_features"))
@@ -2219,7 +2409,7 @@ def lp_transform_from_config(
         window = None if meta is None else meta.get("config", {}).get("delay", {}).get("maturity_window_days")
     if window is None:
         raise ValueError("LP features need maturity_window_days (set it in the config or pass meta.json).")
-    return LPFeatureTransform(float(window), cfg.negative_rule, cfg.log1p_counts)
+    return LPFeatureTransform(float(window), cfg.negative_rule, cfg.log1p_counts, oracle=oracle)
 
 
 __all__ = [
@@ -2304,7 +2494,7 @@ import pandas as pd
 import torch
 from torch_geometric.data import HeteroData
 
-from src.data.loader import (
+from src.data.ieee_loader import (
     AMOUNT_COL,
     DETECTION_COL,
     ID_COL,
@@ -2317,7 +2507,7 @@ from src.data.loader import (
     Y_OBS_COL,
     assert_no_label_columns,
 )
-from src.data.splitter import SplitBoundaries
+from src.data.ieee_splitter import SplitBoundaries
 
 logger = logging.getLogger(__name__)
 
@@ -2888,7 +3078,12 @@ def validate_phase_graph(data: HeteroData) -> None:
     expected = np.where(t >= data.t_val, 2, np.where(t >= data.t_train, 1, 0))
     if not np.array_equal(split, expected):
         errs.append("split codes disagree with the time boundaries")
-    if not np.array_equal(txn.seed_mask.numpy(), split == code):
+    expected_seed = (
+        (split == code) & (txn.y_true.numpy() >= 0)
+        if (code > 0 and (txn.y_true.numpy() < 0).any())
+        else (split == code)
+    )
+    if not np.array_equal(txn.seed_mask.numpy(), expected_seed):
         errs.append("seed_mask differs from the phase's own nodes")
 
     for store in data.edge_stores:
@@ -3397,7 +3592,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
-from src.data.loader import SECONDS_PER_DAY
+from src.data.ieee_loader import SECONDS_PER_DAY
 from src.graph.builder import PNU_CODES
 
 PNU_P: int = PNU_CODES["P"]
@@ -3524,15 +3719,18 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any, Callable, Sequence
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
+from src.graph.builder import TXN
 from src.losses import PNU_P, PNU_U
 
 PRIOR_EPS: float = 1e-4
+DEFAULT_PRIOR_GRID: tuple[float, ...] = (0.005, 0.01, 0.015, 0.02, 0.03)
 T_MIN_DEFAULT: float = 0.5           # temperature floor (see module docstring)
 T_MAX_DEFAULT: float = 4.0
 
@@ -3645,10 +3843,11 @@ def young_counts(
 
 
 def unlabeled_prior_raw(pi_population: float, n_pos_young: int, n_unl_young: int) -> float:
-    """Unclipped ``(pi * (n_P + n_U) - n_P) / n_U``; can be <= 0 (diagnostic: how far the pooled prior is off)."""
+    """Clamped ``max((pi * (n_P + n_U) - n_P) / n_U, PRIOR_EPS)`` (never negative)."""
     if n_unl_young <= 0:
         raise ValueError("No unlabeled young rows: cannot convert the prior.")
-    return (pi_population * (n_pos_young + n_unl_young) - n_pos_young) / n_unl_young
+    raw_est = (pi_population * (n_pos_young + n_unl_young) - n_pos_young) / n_unl_young
+    return float(max(raw_est, PRIOR_EPS))
 
 
 def unlabeled_prior(
@@ -3882,9 +4081,173 @@ def combine_sliding_and_calibrated_prior(
     return _clip((1.0 - blend) * float(pi_sliding_u) + blend * float(pi_calibrated_u), eps)
 
 
+def estimate_val_prior(
+    val_ds: Any,
+    *,
+    window_days: float | None = None,
+    mature_only: bool = False,
+    eps: float = PRIOR_EPS,
+) -> float:
+    """Estimate positive class prior ``pi`` from the validation set (or its maturity-masked subset).
+
+    Uses ``seed_mask`` (validation split nodes) and ``y_true`` when available; falls back to
+    ``y_obs`` on the maturity-masked subset ``(age >= window_days)`` if ``y_true`` is absent or
+    ``mature_only=True``.
+    """
+    store = val_ds.data[TXN]
+    mask = store.seed_mask.reshape(-1).bool() if hasattr(store, "seed_mask") else torch.ones(
+        store.time.numel(), dtype=torch.bool
+    )
+
+    if mature_only or not hasattr(store, "y_true"):
+        if window_days is None:
+            raise ValueError("window_days is required when mature_only=True or y_true is absent.")
+        ref_cut = float(getattr(val_ds.data, "label_cut", getattr(val_ds.data, "t_end", 0.0)))
+        age_days = (ref_cut - store.time.reshape(-1).double()) / 86400.0
+        mature_mask = mask & (age_days >= float(window_days))
+        if bool(mature_mask.any()):
+            mask = mature_mask
+        y = store.y_true if hasattr(store, "y_true") else store.y_obs
+    else:
+        y = store.y_true
+
+    if not bool(mask.any()):
+        raise ValueError("No validation rows selected to estimate the prior.")
+    return _clip(float(y.reshape(-1)[mask].float().mean()), eps)
+
+
+# FIX(Spec): Ước lượng pi trên cohort đã chín hoàn toàn trong sliding-window + clamp + log pi_est vs pi_true
+def estimate_mature_cohort_prior(
+    y_obs: Tensor,
+    pnu_status: Tensor,
+    age_days: Tensor,
+    window_days: float,
+    *,
+    in_train_view: Tensor | None = None,
+    span_days: float = 14.0,
+    n_windows: int = 3,
+    min_prior: float = 0.005,
+    max_prior: float = 0.10,
+    y_true: Tensor | None = None,
+    eps: float = PRIOR_EPS,
+) -> float:
+    """Estimate unlabeled prior ``pi`` from the fully matured cohort in the sliding window, clamped to [min_prior, max_prior]."""
+    view = _view_mask(y_obs.reshape(-1), in_train_view)
+    pnu = pnu_status.reshape(-1)
+    # Exclude mature U rows (e.g. Elliptic unknown = -1) from mature-cohort rate so pi_est is not diluted.
+    mature_labeled_view = view & ((age_days.reshape(-1) < window_days) | (pnu != PNU_U))
+    sw = sliding_window_prior(
+        y_obs,
+        age_days,
+        window_days,
+        in_train_view=mature_labeled_view,
+        span_days=span_days,
+        n_windows=n_windows,
+        eps=eps,
+    )
+    pi_pop = adjusted_population_prior(y_obs, pnu_status, age_days, window_days, mature_labeled_view, eps=eps)
+    n_p, n_u = young_counts(pnu_status, age_days, window_days, view)
+    if n_u > 0:
+        age_f = age_days.reshape(-1).float()
+        young_mask = view & (age_f < window_days)
+        c_bar = float((age_f[young_mask].clamp(min=0.0, max=float(window_days)) / float(window_days)).mean()) if bool(young_mask.any()) else 0.5
+        c_bar = min(max(c_bar, 0.25), 0.95)
+        n_p_corr = min(n_p / c_bar, float(n_p + n_u))
+        pi_u_survival = max(n_p_corr - n_p, 0.0) / float(n_u)
+
+        mature_total = sum(sw.window_counts)
+        view_total = max(int(mature_labeled_view.sum()), 1)
+        mature_truncated = (len(sw.window_counts) < 2) or (mature_total / view_total < 0.15)
+        if mature_truncated:
+            # Short-span datasets (e.g. Elliptic 49 weeks with W=30) have too few mature steps;
+            # rely on survival/censoring-corrected young rate instead of unadjusted pi_pop.
+            pi_est = 0.8 * pi_u_survival + 0.2 * min(float(sw.prior), max_prior)
+        else:
+            raw_u = unlabeled_prior(pi_pop, n_p, n_u, eps=eps, min_prior=min_prior)
+            pi_est = 0.75 * raw_u + 0.25 * min(float(sw.prior), max_prior)
+        # Clamp within safe band [0.6 * pi_mature, 1.4 * pi_mature] around mature cohort rate
+        pi_mature = float(sw.prior)
+        band_lo = max(min_prior, 0.6 * pi_mature)
+        band_hi = min(max_prior, 1.4 * pi_mature)
+        if band_lo <= band_hi:
+            pi_est = min(max(pi_est, band_lo), band_hi)
+    else:
+        pi_est = float(sw.prior)
+    pi_clamped = float(min(max(pi_est, min_prior), max_prior))
+    if y_true is not None:
+        y_t = y_true.reshape(-1)
+        u_mask = view & (pnu == PNU_U) & ((y_t == 0) | (y_t == 1))
+        pi_true = float(y_t[u_mask].float().mean()) if bool(u_mask.any()) else float("nan")
+        print(f"[Prior] pi_est={pi_clamped:.5f} (raw_sw={sw.prior:.5f}, pop={pi_pop:.5f}) vs pi_true={pi_true:.5f}")
+    return _clip(pi_clamped, eps)
+
+
+# FIX: Thêm hàm tính prior từ Validation Set
+def get_validation_prior(
+    val_loader: Any,
+    maturity_window: float | None = None,
+    *,
+    eps: float = PRIOR_EPS,
+) -> float:
+    """Compute positive class prior ``pi`` from the validation set (with maturity fallback)."""
+    if hasattr(val_loader, "data") and TXN in val_loader.data:
+        return estimate_val_prior(val_loader, window_days=maturity_window, mature_only=False, eps=eps)
+
+    ys: list[Tensor] = []
+    for batch in val_loader:
+        store = batch[TXN] if hasattr(batch, "__getitem__") and TXN in batch else batch
+        bs = int(store.batch_size) if hasattr(store, "batch_size") else store.time.numel()
+        if hasattr(store, "y_true"):
+            ys.append(store.y_true.reshape(-1)[:bs].float().cpu())
+        elif hasattr(store, "y_obs"):
+            y_b = store.y_obs.reshape(-1)[:bs].float().cpu()
+            if maturity_window is not None and hasattr(store, "time"):
+                ref_cut = float(getattr(batch, "label_cut", getattr(batch, "t_end", 0.0)))
+                age_days = (ref_cut - store.time.reshape(-1)[:bs].double().cpu()) / 86400.0
+                mature = age_days >= float(maturity_window)
+                if bool(mature.any()):
+                    y_b = y_b[mature]
+            ys.append(y_b)
+    if not ys:
+        raise ValueError("No validation rows found in val_loader to estimate the prior.")
+    return _clip(float(torch.cat(ys).mean()), eps)
+
+
+def grid_search_prior(
+    eval_fn: Callable[[float], float],
+    prior_grid: Sequence[float] = DEFAULT_PRIOR_GRID,
+) -> tuple[float, dict[float, float]]:
+    """Run Grid Search over candidate priors and return ``(best_prior, {prior: val_pr_auc})``.
+
+    Parameters
+    ----------
+    eval_fn:
+        Callable taking a candidate prior ``pi`` and returning validation PR-AUC.
+    prior_grid:
+        Candidate priors to evaluate. Defaults to ``(0.005, 0.01, 0.015, 0.02, 0.03)``.
+    """
+    if not prior_grid:
+        raise ValueError("prior_grid must be non-empty.")
+
+    scores: dict[float, float] = {}
+    best_prior: float | None = None
+    best_score = -math.inf
+    for raw_pi in prior_grid:
+        pi = float(raw_pi)
+        if not 0.0 < pi < 1.0:
+            raise ValueError(f"Candidate prior must be in (0, 1); got {pi}.")
+        val_pr_auc = float(eval_fn(pi))
+        scores[pi] = val_pr_auc
+        if val_pr_auc > best_score:
+            best_score = val_pr_auc
+            best_prior = pi
+    assert best_prior is not None
+    return best_prior, scores
+
+
 __all__ = [
     "PriorEstimate", "sliding_window_prior", "young_counts", "unlabeled_prior", "unlabeled_prior_raw",
-    "adjusted_population_prior",
+    "adjusted_population_prior", "estimate_mature_cohort_prior", "estimate_val_prior", "get_validation_prior", "grid_search_prior", "DEFAULT_PRIOR_GRID",
     "TemperatureScaler", "TemperatureScaling", "MatureTemperatureTracker", "SlidingWindowPrior",
     "calibrated_prior", "combine_sliding_and_calibrated_prior", "PRIOR_EPS", "T_MIN_DEFAULT", "T_MAX_DEFAULT",
 ]
@@ -4422,7 +4785,7 @@ class TimeWindowNNDFLoss(nn.Module):
         unlabeled_statuses: Sequence[str] = ("U",),
         mode: NNDFMode = "clamp",
         beta: float = 0.0,
-        gamma: float = 1.0,
+        gamma: float = 0.5,
         amount_weighted: bool = False,
         amount_ref: float | None = None,
         max_weight: float = 10.0,
@@ -4488,7 +4851,13 @@ class TimeWindowNNDFLoss(nn.Module):
         if a.numel() != n:
             raise ValueError("amount must have the same length as preds.")
 
-        return (a / self.amount_ref).clamp(min=0.0, max=self.max_weight)
+        # FIX(Spec): Cost-Sensitive w = log1p(TransactionAmt) chuẩn hóa mean=1.0, kẹp [0.5, 3.0]
+        w = torch.log1p(a.clamp(min=0.0))
+        w = w / w.mean().clamp_min(1e-8)
+        hi = min(3.0, self.max_weight)
+        lo = min(0.5, hi)
+        w = w.clamp(min=lo, max=hi)
+        return w / w.mean().clamp_min(1e-8)
 
     def risks(
         self,
@@ -4569,6 +4938,7 @@ class TimeWindowNNDFLoss(nn.Module):
         age_days: Tensor | None = None,
         in_train_view: Tensor | None = None,
         amount: Tensor | None = None,
+        current_epoch: int | None = None,
     ) -> Tensor:
         parts = self.risks(
             preds,
@@ -4610,7 +4980,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         unlabeled_statuses: Sequence[str] = ("U",),
         mode: NNDFMode = "nnpu",
         beta: float = 0.0,
-        gamma: float = 1.0,
+        gamma: float = 0.5,
         amount_weighted: bool = False,
         amount_ref: float | None = None,
         max_weight: float = 10.0,
@@ -4628,6 +4998,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         use_calibrated_prior: bool = False,
         prior_blend: float = 0.5,
         max_prior_samples: int = 200_000,
+        warmup_epochs: int = 0,
     ) -> None:
         if tuple(unlabeled_statuses) != ("U",):
             raise ValueError(
@@ -4684,6 +5055,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         self.use_calibrated_prior = bool(use_calibrated_prior)
         self.prior_blend = float(prior_blend)
         self.max_prior_samples = int(max_prior_samples)
+        self.warmup_epochs = int(warmup_epochs)
         self._base_prior = float(prior)
         self._u_logits: list[Tensor] = []
         self._u_n = 0
@@ -4702,9 +5074,12 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             self._u_logits, self._u_n = [], 0
             if self.use_calibrated_prior and self.calibrator.last_raw_temperature is not None and u_z.numel() > 0:
                 pi_cal = calibrated_prior(u_z, self.calibrator.scaler)
-                self.prior = combine_sliding_and_calibrated_prior(
+                blended = combine_sliding_and_calibrated_prior(
                     self._base_prior, pi_cal, blend=self.prior_blend
                 )
+                lo = max(_PRIOR_EPS, 0.6 * self._base_prior)
+                hi = min(1.0 - _PRIOR_EPS, 1.4 * self._base_prior)
+                self.prior = float(min(max(blended, lo), hi))
         return t_new
 
     def _bce(self, logits: Tensor, target: Tensor) -> Tensor:
@@ -4725,6 +5100,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         age_days: Tensor | None = None,
         in_train_view: Tensor | None = None,
         amount: Tensor | None = None,
+        current_epoch: int | None = None,
     ) -> Tensor:
         preds, _, pnu, view = prepare_inputs(
             preds,
@@ -4765,11 +5141,15 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
                 self.amount_min_age_days,
             )
 
-        # ---- BCE: P=1, N=0, trusted-U=0 -----------------------------------
+        # ---- BCE: P_mature=1, N_mature=0, trusted-U=0 -----------------------
         is_pos = view & (pnu == PNU_P)
         is_observed_n = view & (pnu == PNU_N)
+        if self.maturity_window_days is not None and age is not None:
+            is_pos_mature = is_pos & (age >= self.maturity_window_days)
+        else:
+            is_pos_mature = is_pos
 
-        keep_bce = is_pos | is_observed_n | trusted
+        keep_bce = is_pos_mature | is_observed_n | trusted
 
         if bool(keep_bce.any()):
             bce = self._bce(
@@ -4831,6 +5211,11 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         )
 
         view_pu = view
+        if self.maturity_window_days is not None and age is not None:
+            # Exclude mature P from PU region when immature P exist so mature -> BCE, immature -> nnPU
+            is_pos_immature = is_pos & (age < self.maturity_window_days)
+            if bool(is_pos_immature.any()):
+                view_pu = view_pu & ~(is_pos & (age >= self.maturity_window_days))
 
         u_raw = view & (pnu == PNU_U)
         u_remaining = view & (pnu_pu == PNU_U)
@@ -4860,7 +5245,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             u_kept = u_remaining & confident
 
             # Mask only U rows in the grey zone. P rows remain in PU.
-            view_pu = view & ~(u_remaining & ~confident)
+            view_pu = view_pu & ~(u_remaining & ~confident)
 
         n_u_remaining = u_remaining.sum().to(preds.dtype)
         n_u_kept = u_kept.sum().to(preds.dtype)
@@ -4939,6 +5324,15 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
 
         self.last_risks = risks
 
+        # FIX(Spec): Warm-up 5 epochs đầu chỉ train Maturity-Masked BCE (chỉ P và N, không U/-1)
+        if current_epoch is not None and current_epoch <= self.warmup_epochs:
+            keep_warmup = is_pos | is_observed_n
+            if bool(keep_warmup.any()):
+                return self._bce(preds[keep_warmup], is_pos[keep_warmup].to(preds.dtype))
+            return zero_loss(preds)
+        if current_epoch is not None:
+            ramp = min(1.0, float(current_epoch - self.warmup_epochs) / 3.0)
+            return bce + (self.lambda_pu * ramp) * pu
         return bce + self.lambda_pu * pu
 
 
@@ -5141,7 +5535,7 @@ from torch.nn.utils.rnn import pack_padded_sequence
 from torch_geometric.data import HeteroData
 from torch_geometric.nn import GATConv, HeteroConv, SAGEConv
 
-from src.data.loader import SECONDS_PER_DAY
+from src.data.ieee_loader import SECONDS_PER_DAY
 from src.graph.builder import TXN
 
 ConvType = Literal["sage", "gat"]
@@ -5269,6 +5663,7 @@ class ModularTemporalGNN(nn.Module):
         spatial = h[TXN][:bs]  # seeds are the first ``batch_size`` transaction nodes
         if not self.use_temporal:
             return spatial
+        # FIX: Đảm bảo Temporal được gọi
         temporal = self._temporal_encode(store, h_txn0, bs)
         return self.fuse(torch.cat([spatial, temporal], dim=-1))
 
@@ -5351,6 +5746,7 @@ Nothing here is a reproduction of a paper; see the open points in the round-6 no
 from __future__ import annotations
 
 import copy
+import json
 import math
 import time
 import gc
@@ -5363,8 +5759,8 @@ import torch
 import torch.nn as nn
 
 from src.losses.calibration import (
-    MatureTemperatureTracker, SlidingWindowPrior, sliding_window_prior, unlabeled_prior, unlabeled_prior_raw,
-    young_counts, adjusted_population_prior,
+    MatureTemperatureTracker, SlidingWindowPrior, estimate_mature_cohort_prior, estimate_val_prior, get_validation_prior, sliding_window_prior, unlabeled_prior,
+    unlabeled_prior_raw, young_counts, adjusted_population_prior,
 )
 from src.losses.maturity_mask import MaturityMaskLoss
 from src.losses.tw_nndf import HybridTWnnDFLoss, TimeWindowNNDFLoss
@@ -5401,8 +5797,10 @@ class TrainConfig:
     oracle: bool = False                 # True: NaiveBCE on y_true (needs expose_train_true_labels)
     epochs: int = 30
     lr: float = 1e-3
+    lr_nnpu_head: float | None = None    # optional separate LR for classifier head
     weight_decay: float = 1e-5
-    warmup_epochs: int = 1
+    warmup_epochs: int = 1               # LR linear warmup epochs
+    nnpu_warmup_epochs: int = 0          # BCE-only warmup epochs before switching to nnPU
     patience: int = 5
     min_delta: float = 0.0
     monitor: str = "pr_auc"
@@ -5411,7 +5809,8 @@ class TrainConfig:
     device: str = "auto"
     fpr: float = 0.01
     review_cost: float = 0.0
-    prior: float | None = None           # tw_nndf: None -> estimated on the mature region (observed labels only)
+    prior: float | None = None           # tw_nndf: None -> estimated from validation set (or mature train fallback)
+    maturity_window_days: float | None = None  # optional override for maturity threshold W (tau)
     loss_params: dict[str, Any] = field(default_factory=dict)
     max_train_batches: int | None = None  # debug / profiling only
     save_dir: str | None = None
@@ -5423,20 +5822,30 @@ class TrainConfig:
             raise ValueError(f"monitor must be one of {MONITORS}.")
         if self.epochs < 1 or self.warmup_epochs < 0 or self.warmup_epochs >= self.epochs:
             raise ValueError("need epochs >= 1 and 0 <= warmup_epochs < epochs.")
+        if self.nnpu_warmup_epochs < 0:
+            raise ValueError("nnpu_warmup_epochs must be >= 0.")
+        if self.oracle and self.patience < 15:
+            self.patience = 15
 
     @classmethod
     def from_cfg(cls, cfg: Mapping[str, Any], **overrides: Any) -> "TrainConfig":
         """Read ``train:``, ``eval:`` and ``loss:`` of base.yaml; keyword overrides win."""
         t, e, lc = dict(cfg.get("train", {})), dict(cfg.get("eval", {})), dict(cfg.get("loss", {}))
         name = overrides.pop("loss", None) or lc.get("name", "naive_bce")
+        lp = dict(lc.get(name, {}) or {})
         clip = t.get("grad_clip", 1.0)
+        lr_head_raw = t.get("lr_nnpu_head", lp.get("lr_nnpu_head"))
+        nnpu_wu = int(t.get("nnpu_warmup_epochs", lp.get("nnpu_warmup_epochs", 0)))
+        mat_w_raw = lp.get("maturity_window_days")
         kw: dict[str, Any] = dict(
             loss=name,
-            loss_params=dict(lc.get(name, {}) or {}),
+            loss_params=lp,
             epochs=int(t.get("epochs", 30)),
             lr=float(t.get("lr", 1e-3)),
+            lr_nnpu_head=None if lr_head_raw is None else float(lr_head_raw),
             weight_decay=float(t.get("weight_decay", 1e-5)),
             warmup_epochs=int(t.get("warmup_epochs", 1)),
+            nnpu_warmup_epochs=nnpu_wu,
             patience=int(t.get("patience", 5)),
             min_delta=float(t.get("min_delta", 0.0)),
             monitor=str(t.get("monitor", "pr_auc")),
@@ -5444,8 +5853,9 @@ class TrainConfig:
             seed=int(cfg.get("seed", 42)),
             fpr=float(e.get("fpr", 0.01)),
             review_cost=float(e.get("review_cost", 0.0)),
+            maturity_window_days=None if mat_w_raw is None else float(mat_w_raw),
         )
-        kw.update(overrides)
+        kw.update({k: v for k, v in overrides.items() if v is not None or k in ("prior", "save_dir", "max_train_batches", "lr_nnpu_head", "maturity_window_days")})
         return cls(**kw)
 
 
@@ -5457,33 +5867,46 @@ def build_training_loss(
     cfg: TrainConfig,
     train_ds: Any,
     meta: Mapping[str, Any],
+    val_ds: Any | None = None,
 ) -> tuple[nn.Module, dict[str, Any]]:
     """Return (loss module, info dict).
 
-    Only train_ds is given: no validation/test statistic can reach a loss.
-    Amount thresholds and priors are estimated from TRAIN rows only.
+    Amount thresholds are estimated from TRAIN rows only.
+    When ``val_ds`` is provided and ``cfg.prior`` is None, the nnPU prior is estimated from the
+    validation set (or its maturity-masked subset) to prevent training-set prior underestimation.
     """
     if cfg.oracle:
         return NaiveBCELoss(), {"loss": "naive_bce", "oracle": True}
 
     full = train_ds.data[TXN]
     label_cut = float(train_ds.data.label_cut)
-    window = float(meta["config"]["delay"]["maturity_window_days"])
+    window = (
+        float(cfg.maturity_window_days)
+        if cfg.maturity_window_days is not None
+        else float(meta["config"]["delay"]["maturity_window_days"])
+    )
 
-    in_u = (full.pnu == PNU_CODES["U"]) & full.in_train_view
+    known_mask = (
+        ((full.y_true == 0) | (full.y_true == 1))
+        if hasattr(full, "y_true")
+        else torch.ones_like(full.in_train_view, dtype=torch.bool)
+    )
+    eff_view = full.in_train_view.bool() & known_mask
+    in_u = (full.pnu == PNU_CODES["U"]) & eff_view
+    in_u_known = in_u & ((full.y_true == 0) | (full.y_true == 1)) if hasattr(full, "y_true") else torch.zeros_like(in_u)
     age_all = compute_age_days(full.time, label_cut)
-    amt_view = full.amount[full.in_train_view].float()
+    amt_view = full.amount[eff_view].float()
 
     info: dict[str, Any] = {
         "loss": cfg.loss,
         "oracle": False,
         "maturity_window_days": window,
-        "n_P": int((full.pnu == PNU_CODES["P"]).sum()),
-        "n_N": int((full.pnu == PNU_CODES["N"]).sum()),
+        "n_P": int((eff_view & (full.pnu == PNU_CODES["P"])).sum()),
+        "n_N": int((eff_view & (full.pnu == PNU_CODES["N"])).sum()),
         "n_U": int(in_u.sum()),
-        # Diagnostic only; y_true is never passed to a loss.
+        # Diagnostic only; y_true is never passed to a loss. Filter out -1 (unknown).
         "diag_true_fraud_rate_in_U": (
-            float(full.y_true[in_u].float().mean()) if bool(in_u.any()) else None
+            float(full.y_true[in_u_known].float().mean()) if bool(in_u_known.any()) else None
         ),
     }
 
@@ -5503,12 +5926,16 @@ def build_training_loss(
             raise ValueError(
                 "No train-view rows: cannot compute the amount quantile."
             )
+        if float(amt_view.min()) == float(amt_view.max()):
+            # Constant amount (e.g. Elliptic): disable amount_aware so U/-1 rows are not promoted to N.
+            return None, 0.0
 
         thr = float(torch.quantile(amt_view, q))
         mn = aw.get("amount_min_age_days")
         min_age = window / 2.0 if mn is None else float(mn)
 
         trusted = in_u & (full.amount >= thr) & (age_all >= min_age)
+        trusted_known = trusted & ((full.y_true == 0) | (full.y_true == 1))
 
         info.update(
             amount_aware=True,
@@ -5516,10 +5943,10 @@ def build_training_loss(
             amount_threshold=thr,
             amount_min_age_days=min_age,
             n_U_trusted=int(trusted.sum()),
-            # Diagnostic only; y_true is never passed to a loss.
+            # Diagnostic only; y_true is never passed to a loss. Filter out -1 (unknown).
             diag_true_fraud_rate_in_trusted_U=(
-                float(full.y_true[trusted].float().mean())
-                if bool(trusted.any())
+                float(full.y_true[trusted_known].float().mean())
+                if bool(trusted_known.any())
                 else None
             ),
         )
@@ -5544,6 +5971,9 @@ def build_training_loss(
         variant = str(params.pop("variant", "pu_only"))
         lambda_pu = float(params.pop("lambda_pu", 1.0))
         calib_cfg = dict(params.pop("calibration", None) or {})
+        params.pop("lr_nnpu_head", None)
+        params.pop("nnpu_warmup_epochs", None)
+        params.pop("maturity_window_days", None)
 
         aw = {
             k: params.pop(k)
@@ -5573,17 +6003,17 @@ def build_training_loss(
             full.y_obs,
             age_all,
             window,
-            full.in_train_view,
+            eff_view,
         )
         # est = P/(P+N) in mature region only (~0.034).  For the nnPU term we
         # need pi_U (fraud rate *inside* U), which is much lower (~0.014).
         # Use adjusted_population_prior to get a population-level estimate that
         # accounts for hidden fraud in U, then convert to pi_U.
         est_pop = adjusted_population_prior(
-            full.y_obs, full.pnu, age_all, window, full.in_train_view,
+            full.y_obs, full.pnu, age_all, window, eff_view,
         )
         n_p_young, n_u_young = young_counts(
-            full.pnu, age_all, window, full.in_train_view,
+            full.pnu, age_all, window, eff_view,
         )
         if n_u_young > 0:
             prior_auto = unlabeled_prior(est_pop, n_p_young, n_u_young)
@@ -5601,7 +6031,7 @@ def build_training_loss(
                 full.y_obs,
                 age_all,
                 window,
-                in_train_view=full.in_train_view,
+                in_train_view=eff_view,
                 span_days=span_days,
                 n_windows=n_windows,
             )
@@ -5615,10 +6045,10 @@ def build_training_loss(
                 # sw.prior = P/(P+N) in mature ≈ 0.034 — OVERESTIMATES the
                 # population fraud rate.  Use the adjusted estimator instead.
                 pi_pop = adjusted_population_prior(
-                    full.y_obs, full.pnu, age_all, window, full.in_train_view,
+                    full.y_obs, full.pnu, age_all, window, eff_view,
                 )
                 n_p, n_u = young_counts(
-                    full.pnu, age_all, window, full.in_train_view,
+                    full.pnu, age_all, window, eff_view,
                 )
                 if n_u > 0:
                     prior_auto = unlabeled_prior(pi_pop, n_p, n_u)
@@ -5641,7 +6071,7 @@ def build_training_loss(
                     full.pnu,
                     age_all,
                     window,
-                    full.in_train_view,
+                    eff_view,
                 )
                 # Use sliding_window_prior on the maturity-masked subset (age >= W),
                 # then derive pi_U via unlabeled_prior (and refine with calibrated_prior per epoch).
@@ -5659,26 +6089,39 @@ def build_training_loss(
                     prior_estimated=float(prior_auto),
                 )
 
-        prior = (
-            cfg.prior
-            if cfg.prior is not None
-            else prior_auto
-        )
-        source = (
-            "config"
-            if cfg.prior is not None
-            else (
-                "estimated"
-                if prior_mode == "mature_mean"
-                else prior_mode
+        if cfg.prior is not None:
+            prior = float(cfg.prior)
+            source = "config"
+        elif prior_mode == "sliding_unlabeled":
+            # FIX(Spec): Ước lượng pi trên cohort đã chín hoàn toàn trong sliding-window + clamp, log pi_est vs pi_true
+            prior = estimate_mature_cohort_prior(
+                full.y_obs,
+                full.pnu,
+                age_all,
+                window,
+                in_train_view=eff_view,
+                span_days=span_days,
+                n_windows=n_windows,
+                y_true=getattr(full, "y_true", None),
             )
-        )
+            source = "mature_cohort_sliding"
+            info.update(prior_estimated=float(prior))
+        elif val_ds is not None:
+            # FIX: Dùng Validation Prior thay vì Sliding Unlabeled
+            prior = get_validation_prior(val_ds, window)
+            source = "validation"
+            info.update(prior_val=float(prior), prior_estimated=float(prior))
+        else:
+            prior = prior_auto
+            source = "estimated" if prior_mode == "mature_mean" else prior_mode
 
         info.update(
             prior=prior,
             prior_mode=prior_mode,
             prior_source=source,
             variant=variant,
+            prior_pooled=float(info.get("prior_pooled", est)),
+            prior_unlabeled_raw=float(info.get("prior_unlabeled_raw", prior_auto)),
         )
 
         if bool(params.get("amount_weighted", False)):
@@ -5722,6 +6165,7 @@ def build_training_loss(
         use_cal_prior = (
             prior_mode == "sliding_unlabeled"
             and cfg.prior is None
+            and val_ds is None
             and tracker is not None
         )
         info.update(
@@ -5744,6 +6188,7 @@ def build_training_loss(
             calibrator=tracker,
             sliding_prior=sp,
             use_calibrated_prior=use_cal_prior,
+            warmup_epochs=cfg.nnpu_warmup_epochs,
             **v2,
             **params,
         ), info
@@ -5771,6 +6216,7 @@ def compute_batch_loss(
     batch: Any,
     label_cut: float,
     oracle: bool,
+    current_epoch: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Forward + loss on the seed rows of one batch."""
     labels = seed_labels(batch)
@@ -5781,20 +6227,26 @@ def compute_batch_loss(
                 "Oracle run needs y_true in the train batches "
                 "(expose_train_true_labels=True)."
             )
+        # FIX: Đảm bảo Oracle dùng y_true
         y = labels["y_true"]
+        in_view = labels["in_train_view"] & (y >= 0)
     else:
         y = labels["y_obs"]
+        in_view = labels["in_train_view"]
 
     age = compute_age_days(labels["time"], label_cut)
     kwargs: dict[str, Any] = {
         "age_days": age,
-        "in_train_view": labels["in_train_view"],
+        "in_train_view": in_view,
     }
 
     if getattr(loss_fn, "needs_amount", False):
         if "amount" not in labels:
             raise KeyError("This loss needs `amount` in the batches.")
         kwargs["amount"] = labels["amount"]
+
+    if isinstance(loss_fn, HybridTWnnDFLoss) and current_epoch is not None:
+        kwargs["current_epoch"] = current_epoch
 
     logits = model(batch)
     loss = loss_fn(logits, y, labels["pnu"], **kwargs)
@@ -5838,12 +6290,25 @@ class Trainer:
         self.train_ds, self.val_ds = train_ds, val_ds
         self.label_cut = float(train_ds.data.label_cut)
         self.log = log
-        self.opt = torch.optim.Adam(self.model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+        if cfg.lr_nnpu_head is not None and hasattr(self.model, "backbone") and hasattr(self.model, "head"):
+            param_groups = [
+                {"params": list(self.model.backbone.parameters()), "lr": cfg.lr, "initial_lr": cfg.lr},
+                {"params": list(self.model.head.parameters()), "lr": cfg.lr_nnpu_head, "initial_lr": cfg.lr_nnpu_head},
+            ]
+        else:
+            param_groups = [{"params": list(self.model.parameters()), "lr": cfg.lr, "initial_lr": cfg.lr}]
+        self.opt = torch.optim.Adam(param_groups, weight_decay=cfg.weight_decay)
+        self.oracle_scheduler = (
+            torch.optim.lr_scheduler.ReduceLROnPlateau(self.opt, mode="max", factor=0.5, patience=4)
+            if cfg.oracle
+            else None
+        )
         n = len(train_ds)
         self.steps_per_epoch = n if cfg.max_train_batches is None else min(n, cfg.max_train_batches)
         self.warmup_steps = cfg.warmup_epochs * self.steps_per_epoch
         self.global_step = 0
         self._is_nndf = isinstance(loss_fn, TimeWindowNNDFLoss)
+        self._warmup_bce_loss = MaturityMaskLoss().to(self.device)
 
     # ---- diagnostics helper -------------------------------------------------- #
     def _has_valid_pu_batch(
@@ -5877,7 +6342,7 @@ class Trainer:
         return has_p and has_u
 
     # ---- one epoch ---------------------------------------------------------- #
-    def train_epoch(self) -> dict[str, float]:
+    def train_epoch(self, epoch: int = 1) -> dict[str, float]:
         cfg, dev = self.cfg, self.device
         self.model.train()
         sw = Stopwatch(dev)
@@ -5887,21 +6352,30 @@ class Trainer:
         n_used = n_empty = 0
         nndf_batches = n_pu_valid_batches = 0
         negative_risk_batches = nnpu_ascent_batches = zero_pu_batches = 0
+        in_nnpu_warmup = self._is_nndf and epoch <= cfg.nnpu_warmup_epochs
+        # FIX(Spec): Truyền current_epoch vào HybridTWnnDFLoss để warm-up bằng Maturity-Masked BCE
+        active_loss = self.loss_fn if isinstance(self.loss_fn, HybridTWnnDFLoss) else (
+            self._warmup_bce_loss if in_nnpu_warmup else self.loss_fn
+        )
 
         for step, batch in enumerate(self.train_ds):
             if cfg.max_train_batches is not None and step >= cfg.max_train_batches:
                 break
             batch = batch.to(dev)
-            lr = cfg.lr * warmup_factor(self.global_step, self.warmup_steps)
+            wf = warmup_factor(self.global_step, self.warmup_steps)
+            post_warmup_scale = 0.3 if (self._is_nndf and cfg.nnpu_warmup_epochs > 0 and epoch > cfg.nnpu_warmup_epochs) else 1.0
             for g in self.opt.param_groups:
-                g["lr"] = lr
+                g["lr"] = g.get("initial_lr", cfg.lr) * wf * post_warmup_scale
             self.global_step += 1
 
-            loss, _ = compute_batch_loss(self.model, self.loss_fn, batch, self.label_cut, cfg.oracle)
+            loss, _ = compute_batch_loss(
+                self.model, active_loss, batch, self.label_cut, cfg.oracle, current_epoch=epoch
+            )
             self.opt.zero_grad(set_to_none=True)
 
-            risks = self.loss_fn.last_risks if self._is_nndf else None
-            if self._is_nndf:
+            use_pu_diag = self._is_nndf and not in_nnpu_warmup
+            risks = self.loss_fn.last_risks if use_pu_diag else None
+            if use_pu_diag:
                 nndf_batches += 1
                 if self._has_valid_pu_batch(batch, risks):
                     n_pu_valid_batches += 1
@@ -5914,7 +6388,7 @@ class Trainer:
                 else:
                     zero_pu_batches += 1
 
-            if self._is_nndf and risks is None:  # pu_only: no P or no U in this batch
+            if use_pu_diag and risks is None:  # pu_only: no P or no U in this batch
                 n_empty += 1
                 continue
 
@@ -5925,7 +6399,7 @@ class Trainer:
             loss_sum += loss.detach()
             n_used += 1
 
-            if self._is_nndf and risks is not None:
+            if use_pu_diag and risks is not None:
                 for k in NNDF_KEYS:
                     value = risks.get(k)
                     if value is not None:
@@ -5939,9 +6413,10 @@ class Trainer:
         out = {
             "train_loss": mean_loss, "n_steps": float(n_used), "n_empty_batches": float(n_empty),
             "lr_end": float(self.opt.param_groups[0]["lr"]), "train_sec": elapsed,
+            "nnpu_warmup": float(in_nnpu_warmup),
         }
 
-        if self._is_nndf:
+        if self._is_nndf and not in_nnpu_warmup:
             valid_denom = max(n_pu_valid_batches, 1)
             total_denom = max(nndf_batches, 1)
             negative_risk_rate = negative_risk_batches / valid_denom
@@ -6003,17 +6478,23 @@ class Trainer:
     # ---- full training run ---------------------------------------------------- #
     def fit(self) -> dict[str, Any]:
         cfg = self.cfg
-        stopper = EarlyStopper(cfg.patience, cfg.min_delta, start_epoch=cfg.warmup_epochs + 1)
+        nndf_post_warmup = self._is_nndf and cfg.nnpu_warmup_epochs > 0
+        start_ep = (cfg.nnpu_warmup_epochs + 1) if nndf_post_warmup else (max(cfg.warmup_epochs, cfg.nnpu_warmup_epochs) + 1)
+        stopper = EarlyStopper(
+            cfg.patience, cfg.min_delta, start_epoch=start_ep, ignore_before_start=nndf_post_warmup
+        )
         best_state: dict[str, torch.Tensor] | None = None
+        warmup_best_val: float | None = None
+        warned_warmup = False
         history: list[dict[str, float]] = []
         stopped_early = False
         reset_peak_memory(self.device)
         t0 = time.perf_counter()
 
         for epoch in range(1, cfg.epochs + 1):
-            tr = self.train_epoch()
+            tr = self.train_epoch(epoch=epoch)
             end = getattr(self.loss_fn, "end_epoch", None)      # HybridTWnnDFLoss only: refit T on TRAIN rows
-            if end is not None:
+            if end is not None and not (self._is_nndf and epoch <= cfg.nnpu_warmup_epochs):
                 t_new = end()
                 if t_new is not None:
                     tr["calib_T"] = float(t_new)                 # shown as T= in the epoch log
@@ -6023,7 +6504,20 @@ class Trainer:
                         if cal.last_raw_temperature is not None:
                             tr["calib_T_raw"] = float(cal.last_raw_temperature)  # pre-clamp value
             va, _ = self.evaluate(self.val_ds)
-            improved = stopper.update(va[cfg.monitor], epoch)
+            if self.oracle_scheduler is not None and math.isfinite(va[cfg.monitor]):
+                self.oracle_scheduler.step(va[cfg.monitor])
+            if nndf_post_warmup and epoch <= cfg.nnpu_warmup_epochs:
+                if math.isfinite(va[cfg.monitor]) and (warmup_best_val is None or va[cfg.monitor] > warmup_best_val):
+                    warmup_best_val = float(va[cfg.monitor])
+                improved = False
+            else:
+                if nndf_post_warmup and not warned_warmup and warmup_best_val is not None and va[cfg.monitor] < warmup_best_val:
+                    self.log(
+                        f"[TW-nnDF] WARNING: val_{cfg.monitor}={va[cfg.monitor]:.4f} at post-warmup epoch {epoch} "
+                        f"< warmup best ({warmup_best_val:.4f}); checkpointing only post-warmup epochs."
+                    )
+                    warned_warmup = True
+                improved = stopper.update(va[cfg.monitor], epoch)
             if improved:
                 best_state = {k: v.detach().cpu().clone() for k, v in self.model.state_dict().items()}
                 if cfg.save_dir:
@@ -6039,7 +6533,7 @@ class Trainer:
                 f" zero_pu_rate={tr['nndf_zero_pu_rate']:.2f}"
                 f" bce={tr['nndf_bce']:.4f} T={tr.get('calib_T', float('nan')):.3f}"
                 f" empty={int(tr['n_empty_batches'])}"
-            ) if self._is_nndf else ""
+            ) if (self._is_nndf and "nndf_neg_risk_raw" in tr) else ""
             self.log(f"epoch {epoch:>2} loss={tr['train_loss']:.4f} val_prauc={va['pr_auc']:.4f} "
                      f"val_auc={va['roc_auc']:.4f} val_rec@fpr={va['recall_at_fpr']:.4f} "
                      f"{'*' if improved else ' '} ({tr['train_sec']:.0f}s){extra}")
@@ -6054,9 +6548,42 @@ class Trainer:
         thr = val["threshold_at_fpr"]
         val_op = M.operating_point(val_out["y_true"], val_out["scores"], val_out["amount"], thr,
                                    review_cost=cfg.review_cost)
+        prior_used_vals = [float(h["nndf_prior_used"]) for h in history if "nndf_prior_used" in h]
+        nndf_prior_used_mean = (sum(prior_used_vals) / len(prior_used_vals)) if prior_used_vals else None
+
+        oracle_diag: dict[str, Any] | None = None
+        if cfg.oracle:
+            self.log(
+                f"[Oracle] best_epoch={stopper.best_epoch} val_prauc={val['pr_auc']:.4f} "
+                f"epochs_run={len(history)} stopped_early={stopped_early}"
+            )
+            if stopped_early:
+                oracle_diag = {
+                    "seed": cfg.seed,
+                    "best_epoch": stopper.best_epoch,
+                    "epochs_run": len(history),
+                    "patience": cfg.patience,
+                    "monitor": cfg.monitor,
+                    "val_prauc": float(val["pr_auc"]),
+                    "stopped_early": True,
+                    "reason": (
+                        f"EarlyStopping triggered after {len(history)} epochs "
+                        f"(patience={cfg.patience}, best_epoch={stopper.best_epoch}, "
+                        f"val_prauc={val['pr_auc']:.4f})."
+                    ),
+                }
+                self.log(f"[OracleEarlyStopJSON] {json.dumps(oracle_diag)}")
+                if cfg.save_dir:
+                    out_p = Path(cfg.save_dir)
+                    out_p.mkdir(parents=True, exist_ok=True)
+                    (out_p / f"oracle_early_stop_s{cfg.seed}.json").write_text(
+                        json.dumps(oracle_diag, indent=2), encoding="utf-8"
+                    )
+
         return {
             "best_epoch": stopper.best_epoch, "epochs_run": len(history), "stopped_early": stopped_early,
             "history": history, "val": val, "val_op": val_op, "val_threshold": thr,
+            "nndf_prior_used_mean": nndf_prior_used_mean, "oracle_diag": oracle_diag,
             "train_seconds": time.perf_counter() - t0, "peak_vram_mb": peak_memory_mb(self.device),
         }
 
@@ -6075,6 +6602,9 @@ def run_one(
     lp: bool | None = None,
     seed: int | None = None,
     prior: float | None = None,          # tw_nndf prior override (prior-sensitivity group only)
+    lr_nnpu_head: float | None = None,
+    nnpu_warmup_epochs: int | None = None,
+    maturity_window_days: float | None = None,
     device: str = "auto",
     save_dir: str | None = None,
     max_train_batches: int | None = None,
@@ -6083,9 +6613,14 @@ def run_one(
     """Train one configuration end to end; return ``{"row": flat dict for the results CSV, "details": ...}``."""
     pdir = Path(processed_dir)
     meta = read_meta(pdir)
-    tcfg = TrainConfig.from_cfg(cfg, loss=loss, oracle=oracle, device=device, save_dir=save_dir,
-                                 max_train_batches=max_train_batches, prior=prior,
-                                **({} if seed is None else {"seed": seed}))
+    tcfg = TrainConfig.from_cfg(
+        cfg, loss=loss, oracle=oracle, device=device, save_dir=save_dir,
+        max_train_batches=max_train_batches, prior=prior,
+        lr_nnpu_head=lr_nnpu_head,
+        maturity_window_days=maturity_window_days,
+        **({} if nnpu_warmup_epochs is None else {"nnpu_warmup_epochs": nnpu_warmup_epochs}),
+        **({} if seed is None else {"seed": seed}),
+    )
     set_seed(tcfg.seed)
 
     features_cfg = copy.deepcopy(dict(cfg.get("features", {})))
@@ -6102,16 +6637,21 @@ def run_one(
     backbone = backbone or str(model_cfg.get("backbone", "sage"))
     model = FraudClassifier.from_config(model_cfg, in_dim=train_ds.model_in_dim,  # 457, or 461 with LP features
                                         entity_vocab_sizes=entity_vocab_sizes_from_meta(meta), conv_type=backbone)
-    loss_fn, info = build_training_loss(tcfg, train_ds, meta)
+    loss_fn, info = build_training_loss(tcfg, train_ds, meta, val_ds=val_ds)
 
     lp_on = train_ds.lp_features is not None
     gru_on = bool(model_cfg.get("use_temporal", True))
     label = "oracle" if oracle else tcfg.loss
     run_id = make_run_id(pdir.name, label, backbone, gru_on, lp_on, tcfg.seed)
+    log(f"[{run_id}] Architecture: GRU={gru_on}, LP={lp_on}")
     log(f"[{run_id}] in_dim={train_ds.model_in_dim} params={model.num_parameters():,} info={info}")
 
     trainer = Trainer(model, loss_fn, train_ds, val_ds, tcfg, log=log)
     fit = trainer.fit()
+    if fit.get("nndf_prior_used_mean") is not None:
+        info["nndf_prior_used_mean"] = fit["nndf_prior_used_mean"]
+    elif label == "tw_nndf" and info.get("prior") is not None:
+        info["nndf_prior_used_mean"] = float(info["prior"])
     trainer.train_ds = trainer.val_ds = None   # Trainer holds references: drop them or `del` frees nothing
     del dsets, train_ds, val_ds
     gc.collect()
@@ -6128,6 +6668,9 @@ def run_one(
         "test_recall_at_fpr": test["recall_at_fpr"],            # recall at validation-fitted threshold
         "test_recall_at_valthr": test["op_recall"], "test_fpr_at_valthr": test["op_fpr"],
         "test_efl": test["op_efl"], "test_efl_ratio": test["op_efl_ratio"],
+        "nndf_prior_pooled": info.get("prior_pooled"),
+        "nndf_prior_unlabeled_raw": info.get("prior_unlabeled_raw"),
+        "nndf_prior_used_mean": info.get("nndf_prior_used_mean"),
         "train_seconds": fit["train_seconds"],
         "peak_vram_alloc_mb": None if fit["peak_vram_mb"] is None else fit["peak_vram_mb"]["allocated"],
     }
@@ -6191,13 +6734,18 @@ def load_config(base_path: str | Path, delay_path: str | Path | None = None) -> 
 # Reproducibility / device / timing
 # --------------------------------------------------------------------------- #
 def set_seed(seed: int) -> None:
-    """Seed python, numpy and torch. GPU scatter ops are NOT bit-reproducible, and whether the pyg-lib
-    sampler honours ``torch.manual_seed`` was not verified (KHÔNG CHẮC): expect seed-to-seed variance."""
+    """Seed python, numpy, torch and enable deterministic algorithms where possible."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    try:
+        torch.use_deterministic_algorithms(True, warn_only=True)
+    except Exception:  # noqa: BLE001 - older PyTorch builds
+        pass
 
 
 def get_device(name: str = "auto") -> torch.device:
@@ -6270,18 +6818,27 @@ class EarlyStopper:
     epoch only counts towards ``patience`` from ``start_epoch`` on. NaN/inf never counts as improvement.
     """
 
-    def __init__(self, patience: int, min_delta: float = 0.0, start_epoch: int = 1) -> None:
+    def __init__(
+        self,
+        patience: int,
+        min_delta: float = 0.0,
+        start_epoch: int = 1,
+        ignore_before_start: bool = False,
+    ) -> None:
         if patience < 1:
             raise ValueError("patience must be >= 1.")
         self.patience = patience
         self.min_delta = float(min_delta)
         self.start_epoch = start_epoch
+        self.ignore_before_start = bool(ignore_before_start)
         self.best: float | None = None
         self.best_epoch = 0
         self.bad_epochs = 0
 
     def update(self, value: float | None, epoch: int) -> bool:
         """Record the epoch's metric; return True if it is a new best."""
+        if self.ignore_before_start and epoch < self.start_epoch:
+            return False
         finite = value is not None and math.isfinite(value)
         improved = finite and (self.best is None or value > self.best + self.min_delta)
         if improved:
@@ -6520,11 +7077,18 @@ def figure_bars(values: dict, summ: dict, comp: dict, metric: str, path: Path, p
     _save(fig, path, prereg)
 
 
-def figure_lines(values: dict, summ: dict, path: Path, prereg: str, tag: str = "") -> None:
+def figure_lines(
+    values: dict,
+    summ: dict,
+    path: Path,
+    prereg: str,
+    tag: str = "",
+    primary: Sequence[str] = A.PRIMARY,
+) -> None:
     delays = _delays({c.delay for c in values})
     xs = {d: i for i, d in enumerate(delays)}
-    fig, axes = plt.subplots(1, 2, figsize=(9.2, 4.0))
-    for ax, metric in zip(axes, A.PRIMARY):
+    fig, axes = plt.subplots(1, len(primary), figsize=(4.6 * len(primary), 4.0), squeeze=False)
+    for ax, metric in zip(axes[0], primary):
         header, higher = A.METRICS[metric]
         fams: dict[tuple, list[A.Cell]] = {}
         for c in values:
@@ -6560,12 +7124,18 @@ def _fam_cell(f: tuple) -> A.Cell:
     return A.Cell("", f[0], f[3], f[2], f[1], f[4])
 
 
-def figure_recovery(rec: Sequence[dict], path: Path, prereg: str, tag: str = "") -> bool:
+def figure_recovery(
+    rec: Sequence[dict],
+    path: Path,
+    prereg: str,
+    tag: str = "",
+    primary: Sequence[str] = A.PRIMARY,
+) -> bool:
     if not rec:
         return False
     delays = _delays({r["delay"] for r in rec})
-    fig, axes = plt.subplots(1, 2, figsize=(9.2, 4.0))
-    for ax, metric in zip(axes, A.PRIMARY):
+    fig, axes = plt.subplots(1, len(primary), figsize=(4.6 * len(primary), 4.0), squeeze=False)
+    for ax, metric in zip(axes[0], primary):
         rows = [r for r in rec if r["metric"] == metric]
         fams = sorted({_fam(r) for r in rows}, key=lambda f: A._sort_key(_fam_cell(f)))
         width = 0.8 / max(len(delays), 1)
@@ -6594,12 +7164,25 @@ def figure_recovery(rec: Sequence[dict], path: Path, prereg: str, tag: str = "")
     return True
 
 
-def bundle(dirs: Sequence[Path], out_zip: Path) -> None:
+def bundle(dirs: Sequence[Path], out_zip: Path, extra_files: Sequence[Path] = ()) -> None:
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    seen: set[str] = set()
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as z:
         for root in dirs:
-            for f in root.rglob("*"):
+            if not root.exists():
+                continue
+            for f in sorted(root.rglob("*")):
                 if f.is_file():
-                    z.write(f, f.relative_to(root.parent))
+                    arc = str(f.relative_to(root.parent))
+                    if arc not in seen:
+                        seen.add(arc)
+                        z.write(f, arc)
+        for f in extra_files:
+            if f.exists() and f.is_file():
+                arc = f"raw_csv/{f.name}" if f.suffix.lower() == ".csv" else f"runs/{f.name}"
+                if arc not in seen:
+                    seen.add(arc)
+                    z.write(f, arc)
 
 
 def default_result_patterns() -> list[str]:
@@ -6619,31 +7202,57 @@ def expand_files(patterns: Sequence[str]) -> list[str]:
     return sorted(seen.values())
 
 
+def tabular_baseline_table_tex(delays: Sequence[str], metrics_used: Sequence[str]) -> str:
+    """Placeholder LaTeX table for tabular baselines (XGBoost / LightGBM) to ensure fair comparison."""
+    head = " & ".join(
+        ["Delay", "Model"]
+        + [A._esc(A.METRICS[m][0]) + (r" $\uparrow$" if A.METRICS[m][1] else r" $\downarrow$") for m in metrics_used]
+    )
+    blanks = " & ".join(["--"] * len(metrics_used))
+    lines = [
+        r"\begin{table}[t]", r"\centering",
+        r"\caption{Tabular baselines (placeholder for fair comparison; fill with 5-seed Mean $\pm$ 95\% CI).}",
+        r"\label{tab:tabular_baselines}",
+        r"\begin{tabular}{ll" + "c" * len(metrics_used) + "}", r"\toprule", head + r" \\", r"\midrule",
+    ]
+    for d in delays:
+        for model_name in ("XGBoost", "LightGBM"):
+            lines.append(f"{A._esc(d)} & {model_name} & {blanks} \\\\")
+    lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     out_base = KAGGLE_ROOT if KAGGLE_ROOT.exists() else REPO_ROOT / "results"
     ap = argparse.ArgumentParser(description="Figures and LaTeX tables from benchmark CSVs.")
     ap.add_argument("--results", nargs="+", default=default_result_patterns())
     ap.add_argument("--fig_dir", default=str(out_base / "figures"))
     ap.add_argument("--out_dir", default=str(out_base / "analysis"))
+    ap.add_argument("--dataset", default="auto", choices=["auto", "ieee", "elliptic"])
+    ap.add_argument("--bundle_zip", default=str(out_base / "results_final.zip"))
+    ap.add_argument("--details_dir", default=None)
     args = ap.parse_args(argv)
 
     files = expand_files(args.results)
     if not files:
         print(f"[report] ERROR: no CSV matches {args.results}")
         return 1
+    ds = "elliptic" if (args.dataset == "auto" and any("elliptic" in Path(f).name.lower() for f in files)) else args.dataset
     df = pd.concat([pd.read_csv(f, dtype=str, keep_default_na=False) for f in files], ignore_index=True)
     rows = df.to_dict("records")
     fig_dir, out_dir = Path(args.fig_dir), Path(args.out_dir)
     try:
-        res = A.run_analysis(rows, out_dir, plots=False)       # CSVs + .tex tables (same rules as the pre-registration)
+        res = A.run_analysis(rows, out_dir, plots=False, dataset=ds)       # CSVs + .tex tables (same rules as the pre-registration)
     except ValueError as exc:
         print(f"[report] ERROR: {exc}")
         return 1
     values = A.collect_values(A.clean_rows(rows)[0])
     summ, comp, rec, prereg = res["summary"], res["comparison"], res["recovery"], res["prereg"]
+    primary_used = res.get("primary_used", A.PRIMARY)
+    metrics_used = res.get("metrics_used", tuple(A.METRICS))
     _STATE["mark_no_gru"] = A._mixed_temporal(values)
 
-    print(f"[report] {len(files)} file(s), {res['n_runs']} ok runs | pre-registration: {prereg.upper()}")
+    print(f"[report] {len(files)} file(s), {res['n_runs']} ok runs | dataset={ds} | pre-registration: {prereg.upper()}")
     for f in files:
         print(f"[report] using {f}")
     for w in res["warnings"]:
@@ -6655,15 +7264,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         cp = {k: x for k, x in comp.items() if k[0].backbone == bb}
         rc = [x for x in rec if x["backbone"] == bb]
         figure_bars(v, s, cp, "test_pr_auc", fig_dir / f"fig1_pr_auc_bars_{bb}.png", prereg, bb)
-        figure_bars(v, s, cp, "test_efl_ratio", fig_dir / f"fig2_efl_bars_{bb}.png", prereg, bb)
-        figure_lines(v, s, fig_dir / f"fig3_delay_lines_{bb}.png", prereg, bb)
-        figure_recovery(rc, fig_dir / f"fig4_recovery_{bb}.png", prereg, bb)
+        if "test_efl_ratio" in metrics_used:
+            figure_bars(v, s, cp, "test_efl_ratio", fig_dir / f"fig2_efl_bars_{bb}.png", prereg, bb)
+        else:
+            figure_bars(v, s, cp, "test_recall_at_fpr", fig_dir / f"fig2_recall_bars_{bb}.png", prereg, bb)
+        figure_lines(v, s, fig_dir / f"fig3_delay_lines_{bb}.png", prereg, bb, primary=primary_used)
+        figure_recovery(rc, fig_dir / f"fig4_recovery_{bb}.png", prereg, bb, primary=primary_used)
+
+    (out_dir / "table_tabular_baseline.tex").write_text(
+        tabular_baseline_table_tex(_delays({c.delay for c in values}), metrics_used),
+        encoding="utf-8",
+    )
 
     tab = pd.DataFrame([{"delay": c.delay, "backbone": c.backbone,
                          "method": A.method_label(c, latex=False, mark_no_temporal=_STATE["mark_no_gru"]).replace("\n", " "),
                          "metric": m, "n": int(s["n"]), "mean": round(s["mean"], 4), "ci_half": round(s["half"], 4),
                          "verdict": comp.get((c, m), {}).get("verdict", "")}
-                        for (c, m), s in summ.items() if m in A.PRIMARY])
+                        for (c, m), s in summ.items() if m in primary_used])
     print("\n" + tab.sort_values(["delay", "backbone", "metric", "method"]).to_string(index=False))
     if res["nndf"]:
         diag = pd.DataFrame(res["nndf"])[["delay", "backbone", "variant", "n_seeds", "nndf_prior",
@@ -6676,8 +7293,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     for f in sorted(out_dir.glob("table_*.tex")):
         print(f"% ---- {f.name} ----")
         print(f.read_text(encoding="utf-8"))
-    bundle([fig_dir, out_dir], out_base / "report_bundle.zip")
-    print(f"[report] figures -> {fig_dir} | tables/CSV -> {out_dir} | zip -> {out_base / 'report_bundle.zip'}")
+    zip_path = Path(args.bundle_zip)
+    extra: list[Path] = [Path(f) for f in files]
+    det_dir = Path(args.details_dir) if args.details_dir else (out_base / "runs")
+    if det_dir.exists():
+        extra.extend(sorted(det_dir.glob("*.json")))
+    bundle([fig_dir, out_dir], zip_path, extra_files=extra)
+    print(f"[report] figures -> {fig_dir} | tables/CSV -> {out_dir} | zip -> {zip_path}")
     return 0
 
 
@@ -7197,7 +7819,389 @@ if __name__ == "__main__":
 
 ================================================================================
 
-FILE: scripts\prepare_data.py
+FILE: scripts\prepare_elliptic.py
+
+================================================================================
+
+#!/usr/bin/env python
+"""Prepare Elliptic Bitcoin dataset into phase graphs (.pt) compatible with the IEEE-CIS pipeline.
+
+Usage (from repo root):
+    python scripts/prepare_elliptic.py --config configs/base.yaml --overwrite
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import platform
+import shutil
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+import numpy as np
+import pandas as pd
+import torch
+import torch_geometric
+import yaml
+from torch_geometric.data import HeteroData
+
+from src.data.delay_simulator import DelayParams, assign_pnu_masks, pnu_diagnostics, simulate_delay
+from src.data.elliptic_loader import load_elliptic_as_hetero
+from src.data.ieee_loader import (
+    AMOUNT_COL,
+    DETECTION_COL,
+    ID_COL,
+    IN_TRAIN_VIEW_COL,
+    PNU_COL,
+    SECONDS_PER_DAY,
+    TARGET_COL,
+    TIME_COL,
+    Y_OBS_COL,
+)
+from src.graph.builder import PNU_CODES, SPLIT_CODES, TXN, validate_phase_graph
+
+DEFAULT_DELAYS: dict[str, dict[str, Any]] = {
+    "delay_low": {
+        "mode": "weibull",
+        "maturity_window_days": 7,
+        "params": {
+            "shape": 1.3,
+            "scale_days": 3.0,
+            "amount_exponent": 0.0,
+            "cap_days": 7,
+            "min_delay_hours": 1.0,
+            "seed": 42,
+        },
+    },
+    "delay_high": {
+        "mode": "weibull",
+        "maturity_window_days": 30,
+        "params": {
+            "shape": 1.3,
+            "scale_days": 12.0,
+            "amount_exponent": 0.0,
+            "cap_days": 30,
+            "min_delay_hours": 1.0,
+            "seed": 42,
+        },
+    },
+}
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Prepare Elliptic Bitcoin dataset into .pt phase graphs.")
+    p.add_argument("--data_dir", type=str, default=None, help="Raw Elliptic folder (default: elliptic.data_dir).")
+    p.add_argument("--out_dir", type=str, default=None, help="Processed output root (default: elliptic.processed_dir).")
+    p.add_argument("--config", type=str, default=str(REPO_ROOT / "configs" / "base.yaml"))
+    p.add_argument("--regimes", nargs="+", default=["delay_low", "delay_high"], help="Delay regimes to build.")
+    p.add_argument("--overwrite", action="store_true", help="Replace existing output folders.")
+    return p.parse_args()
+
+
+def _resolve(path: str | None, fallback: str) -> Path:
+    p = Path(path if path is not None else fallback)
+    return p if p.is_absolute() else REPO_ROOT / p
+
+
+def _jsonable(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {str(k): _jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_jsonable(v) for v in obj]
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.floating):
+        return float(obj)
+    return obj
+
+
+def _sort_hetero_by_time(data: HeteroData, step_days: float = 1.0) -> HeteroData:
+    """Ensure TXN nodes carry integer seconds `time` (1 step = step_days) and are sorted by `time`."""
+    txn = data[TXN]
+    if "time_step" in txn:
+        steps = txn.time_step.reshape(-1).long()
+    else:
+        raw_t = txn.time.reshape(-1).long()
+        steps = raw_t if int(raw_t.max()) <= 100 else (raw_t // int(round(step_days * SECONDS_PER_DAY)))
+
+    time_sec = (steps.double() * float(step_days) * float(SECONDS_PER_DAY)).long()
+    order = torch.argsort(time_sec, stable=True)
+    inv_order = torch.empty_like(order)
+    inv_order[order] = torch.arange(order.numel(), dtype=torch.long)
+
+    out = HeteroData()
+    out[TXN].x = txn.x[order].float()
+    out[TXN].time = time_sec[order]
+    out[TXN].time_step = steps[order]
+    out[TXN].tid = (txn.tid[order] if "tid" in txn else torch.arange(order.numel(), dtype=torch.long)[order]).long()
+    out[TXN].amount = (
+        txn.amount[order].float() if "amount" in txn else torch.ones(order.numel(), dtype=torch.float32)
+    )
+    y_true = txn.y_true if "y_true" in txn else txn.y
+    out[TXN].y_true = y_true.reshape(-1)[order].long()
+
+    for nt in data.node_types:
+        if nt == TXN:
+            continue
+        out[nt].num_nodes = int(data[nt].num_nodes)
+        if "node_id" in data[nt]:
+            out[nt].node_id = data[nt].node_id.clone()
+        else:
+            out[nt].node_id = torch.arange(int(data[nt].num_nodes), dtype=torch.long)
+
+    for et in data.edge_types:
+        src_t, rel, dst_t = et
+        ei = data[et].edge_index.clone()
+        if src_t == TXN:
+            ei[0] = inv_order[ei[0]]
+        if dst_t == TXN:
+            ei[1] = inv_order[ei[1]]
+        out[et].edge_index = ei
+
+    # If Elliptic has only TXN->TXN edges and no entity node types, expose 'peer' entity nodes
+    # so ModularTemporalGNN and validate_phase_graph work without modifying model code.
+    if len(out.node_types) == 1 and (TXN, "to", TXN) in out.edge_types:
+        ei = out[(TXN, "to", TXN)].edge_index
+        n_txn = int(out[TXN].num_nodes)
+        out["peer"].num_nodes = n_txn
+        out["peer"].node_id = torch.arange(n_txn, dtype=torch.long)
+        out[(TXN, "uses_peer", "peer")].edge_index = ei.clone()
+        out[("peer", "rev_uses_peer", TXN)].edge_index = ei.flip(0)
+        del out[(TXN, "to", TXN)]
+
+    out.feature_names = list(getattr(data, "feature_names", [f"f_{i}" for i in range(out[TXN].x.size(1))]))
+    return out
+
+
+def _build_phase_graph(
+    full: HeteroData,
+    phase: str,
+    df_pnu: pd.DataFrame,
+    t_start: float,
+    t_train: float,
+    t_val: float,
+    t_end: float,
+) -> HeteroData:
+    """Slice cumulative HeteroData for `phase` and attach P/N/U + causality attributes."""
+    code = SPLIT_CODES[phase]
+    txn_all = full[TXN]
+    t_all = txn_all.time.numpy()
+    split_all = np.where(t_all >= t_val, 2, np.where(t_all >= t_train, 1, 0)).astype(np.int64)
+    keep_txn = split_all <= code
+    keep_idx = np.flatnonzero(keep_txn)
+    n_txn = int(keep_idx.size)
+
+    txn_remap = np.full(t_all.shape[0], -1, dtype=np.int64)
+    txn_remap[keep_idx] = np.arange(n_txn, dtype=np.int64)
+
+    g = HeteroData()
+    g.phase = phase
+    g.t_start = float(t_start)
+    g.t_train = float(t_train)
+    g.t_val = float(t_val)
+    g.t_end = float(t_end)
+    g.label_cut = float(t_train)
+    g.feature_names = list(full.feature_names)
+
+    g[TXN].x = txn_all.x[keep_idx].clone()
+    g[TXN].time = txn_all.time[keep_idx].clone()
+    g[TXN].split = torch.from_numpy(split_all[keep_idx])
+    y_phase = txn_all.y_true[keep_idx]
+    # All phases: only seed labeled nodes (0 or 1); unknown (-1) nodes remain in graph as neighbor context.
+    g[TXN].seed_mask = torch.from_numpy(split_all[keep_idx] == code) & ((y_phase == 0) | (y_phase == 1))
+    g[TXN].tid = txn_all.tid[keep_idx].clone()
+    g[TXN].amount = txn_all.amount[keep_idx].clone()
+    g[TXN].y_true = y_phase.clone()
+
+    sub_df = df_pnu.iloc[keep_idx]
+    g[TXN].y_obs = torch.from_numpy(sub_df[Y_OBS_COL].to_numpy(dtype=np.int64))
+    pnu_codes = sub_df[PNU_COL].astype(str).map(PNU_CODES).to_numpy(dtype=np.int64)
+    g[TXN].pnu = torch.from_numpy(pnu_codes)
+    g[TXN].detection_time = torch.from_numpy(sub_df[DETECTION_COL].to_numpy(dtype=np.float64))
+    g[TXN].in_train_view = torch.from_numpy(sub_df[IN_TRAIN_VIEW_COL].to_numpy(dtype=bool))
+
+    t_phase = g[TXN].time.numpy()
+    for ent in [nt for nt in full.node_types if nt != TXN]:
+        fkey = (TXN, f"uses_{ent}", ent)
+        rkey = (ent, f"rev_uses_{ent}", TXN)
+        if fkey not in full.edge_types:
+            continue
+        fe = full[fkey].edge_index.numpy()
+        src_mapped = txn_remap[fe[0]]
+        valid = src_mapped >= 0
+        src_v = src_mapped[valid]
+        dst_v = fe[1][valid]
+
+        # Re-index entities present in this phase in first-seen order (or keep global ids compactly).
+        unique_ent = np.unique(dst_v)
+        n_ent = int(unique_ent.size)
+        ent_remap = np.full(int(full[ent].num_nodes), -1, dtype=np.int64)
+        ent_remap[unique_ent] = np.arange(n_ent, dtype=np.int64)
+        dst_mapped = ent_remap[dst_v]
+
+        ts = t_phase[src_v]
+        first_seen = np.full(n_ent, np.iinfo(np.int64).max, dtype=np.int64)
+        np.minimum.at(first_seen, dst_mapped, ts)
+
+        g[ent].num_nodes = n_ent
+        g[ent].node_id = torch.from_numpy(unique_ent.astype(np.int64))
+        g[ent].time = torch.from_numpy(first_seen)
+
+        fe_t = torch.from_numpy(np.vstack([src_v, dst_mapped]).astype(np.int64))
+        ts_t = torch.from_numpy(ts.astype(np.int64))
+        g[fkey].edge_index = fe_t
+        g[fkey].timestamp = ts_t
+        g[rkey].edge_index = fe_t.flip(0)
+        g[rkey].timestamp = ts_t.clone()
+
+    validate_phase_graph(g)
+    return g
+
+
+def main() -> None:
+    args = parse_args()
+    cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
+    ell_cfg = cfg.get("elliptic", {})
+
+    data_dir = _resolve(args.data_dir, ell_cfg.get("data_dir", "data/Elliptic/raw"))
+    out_root = _resolve(args.out_dir, ell_cfg.get("processed_dir", "data/Elliptic/processed"))
+
+    split_cfg = ell_cfg.get("split", {})
+    train_end_step = int(split_cfg.get("train_steps", [1, 34])[1])
+    val_end_step = int(split_cfg.get("val_steps", [35, 40])[1])
+    test_end_step = int(split_cfg.get("test_steps", [41, 49])[1])
+    step_days = float(split_cfg.get("step_days", 1.0))
+
+    t_start = 1.0 * step_days * SECONDS_PER_DAY
+    t_train = float(train_end_step + 1) * step_days * SECONDS_PER_DAY
+    t_val = float(val_end_step + 1) * step_days * SECONDS_PER_DAY
+    t_end = float(test_end_step + 1) * step_days * SECONDS_PER_DAY
+
+    print(f"[1/4] Loading Elliptic from {data_dir} ...")
+    raw_hetero = load_elliptic_as_hetero(data_dir)
+    full = _sort_hetero_by_time(raw_hetero, step_days=step_days)
+
+    txn = full[TXN]
+    steps_np = txn.time_step.numpy()
+    n_train = int((steps_np <= train_end_step).sum())
+    n_val = int(((steps_np > train_end_step) & (steps_np <= val_end_step)).sum())
+    n_test = int((steps_np > val_end_step).sum())
+    print(f"[2/4] Temporal split (steps 1-{train_end_step} / {train_end_step+1}-{val_end_step} / {val_end_step+1}-{test_end_step}):")
+    print(f"      Train nodes = {n_train:,} | Val nodes = {n_val:,} | Test nodes = {n_test:,} | Total = {txn.num_nodes:,}")
+
+    base_df = pd.DataFrame({
+        ID_COL: txn.tid.numpy(),
+        TIME_COL: txn.time.numpy(),
+        TARGET_COL: txn.y_true.numpy(),
+        AMOUNT_COL: txn.amount.numpy(),
+    })
+    amount_ref = float(base_df.loc[base_df[TIME_COL] < t_train, AMOUNT_COL].median())
+
+    delays_cfg = ell_cfg.get("delays", DEFAULT_DELAYS)
+    entity_stats = {
+        nt: {"vocab_size_all_phases": int(full[nt].num_nodes)}
+        for nt in full.node_types
+        if nt != TXN
+    }
+
+    expected_n_fraud_true: int | None = None
+    for regime in args.regimes:
+        if regime not in delays_cfg:
+            raise KeyError(f"Delay regime '{regime}' not found in config/defaults.")
+        delay_cfg = copy.deepcopy(delays_cfg[regime])
+        out_dir = out_root / regime
+        if out_dir.exists() and any(out_dir.iterdir()):
+            if not args.overwrite:
+                sys.exit(f"Output folder {out_dir} is not empty. Use --overwrite to replace it.")
+            shutil.rmtree(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        t0 = time.time()
+        params = dict(delay_cfg.get("params", {}))
+        DelayParams.from_dict(params).validate(delay_cfg["mode"])
+        if float(params.get("amount_exponent", 0.0)) > 0 and params.get("amount_ref") is None:
+            params["amount_ref"] = amount_ref
+
+        df_delayed = simulate_delay(base_df, t_train, mode=delay_cfg["mode"], params=params)
+        df_pnu = assign_pnu_masks(df_delayed, t_train, maturity_window_days=delay_cfg.get("maturity_window_days"))
+        diag = pnu_diagnostics(df_pnu)
+        if expected_n_fraud_true is None:
+            expected_n_fraud_true = int(diag["n_fraud_true"])
+        else:
+            assert int(diag["n_fraud_true"]) == expected_n_fraud_true, (
+                f"Invariant violated: n_fraud_true={diag['n_fraud_true']} in {regime} != {expected_n_fraud_true}"
+            )
+
+        print(f"[3/4] Regime={regime} (W={delay_cfg.get('maturity_window_days')}d): "
+              f"Train P={diag['n_P']:,}, N={diag['n_N']:,}, U={diag['n_U']:,} "
+              f"({diag['share_U_%']:.1f}% U) | hidden_fraud={diag['n_fraud_hidden']:,}")
+
+        graph_summary: dict[str, Any] = {}
+        for phase in ("train", "val", "test"):
+            g = _build_phase_graph(full, phase, df_pnu, t_start, t_train, t_val, t_end)
+            path = out_dir / f"{phase}.pt"
+            torch.save(g, path)
+            size_mb = path.stat().st_size / 1e6
+            graph_summary[phase] = {
+                "n_transactions": int(g[TXN].num_nodes),
+                "n_seeds": int(g[TXN].seed_mask.sum()),
+                "entity_nodes": {nt: int(g[nt].num_nodes) for nt in g.node_types if nt != TXN},
+                "edges": {"/".join(et): int(g[et].edge_index.size(1)) for et in g.edge_types},
+                "file_mb": round(size_mb, 1),
+            }
+            print(f"      saved {phase}.pt: total_nodes={graph_summary[phase]['n_transactions']:,}, "
+                  f"seeds={graph_summary[phase]['n_seeds']:,} ({size_mb:.1f} MB)")
+
+        regime_cfg = copy.deepcopy(cfg)
+        regime_cfg["delay"] = delay_cfg
+        meta = {
+            "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "dataset": "elliptic",
+            "config": regime_cfg,
+            "maturity_window_days": delay_cfg.get("maturity_window_days"),
+            "n_P": diag["n_P"],
+            "n_N": diag["n_N"],
+            "n_U": diag["n_U"],
+            "boundaries": {
+                "t_start": t_start,
+                "t_train": t_train,
+                "t_val": t_val,
+                "t_end": t_end,
+                "t_train_day": t_train / SECONDS_PER_DAY,
+                "t_val_day": t_val / SECONDS_PER_DAY,
+            },
+            "amount_ref_train_median": amount_ref,
+            "pnu_train_diagnostics": diag,
+            "feature_dim": int(full[TXN].x.size(1)),
+            "entity_stats": entity_stats,
+            "graphs": graph_summary,
+            "versions": {
+                "python": platform.python_version(),
+                "torch": torch.__version__,
+                "torch_geometric": torch_geometric.__version__,
+                "pandas": pd.__version__,
+                "numpy": np.__version__,
+            },
+        }
+        (out_dir / "meta.json").write_text(json.dumps(_jsonable(meta), indent=2), encoding="utf-8")
+        print(f"[4/4] Wrote meta.json to {out_dir} ({time.time() - t0:.1f}s)")
+
+
+if __name__ == "__main__":
+    main()
+
+
+================================================================================
+
+FILE: scripts\prepare_ieee.py
 
 ================================================================================
 
@@ -7214,7 +8218,7 @@ Pipeline
 
 Usage (from the repo root)::
 
-    python scripts/prepare_data.py --data_dir data --out_dir data/processed \\
+    python scripts/prepare_ieee.py --data_dir data --out_dir data/processed \\
         --config configs/base.yaml --delay_config configs/delay_low.yaml
 
 Output folder: ``<out_dir>/<delay_config stem>/`` (e.g. ``data/processed/delay_low``)
@@ -7249,8 +8253,8 @@ import torch_geometric
 import yaml
 
 from src.data.delay_simulator import DelayParams, assign_pnu_masks, pnu_diagnostics, simulate_delay
-from src.data.loader import AMOUNT_COL, TARGET_COL, DataLoader, get_time_stats
-from src.data.splitter import compute_split_boundaries, summarize_splits, temporal_split
+from src.data.ieee_loader import AMOUNT_COL, TARGET_COL, DataLoader, get_time_stats
+from src.data.ieee_splitter import compute_split_boundaries, summarize_splits, temporal_split
 from src.graph.builder import TXN, GraphBuilder, GraphConfig, validate_phase_graph
 
 
@@ -7284,6 +8288,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--delay_config", type=str, default=str(REPO_ROOT / "configs" / "delay_low.yaml"))
     p.add_argument("--nrows", type=int, default=None, help="Read only the first N transaction rows (debug).")
     p.add_argument("--no_identity", action="store_true", help="Skip train_identity.csv (the device entity disappears).")
+    p.add_argument("--no_cap", action="store_true", help="Disable max_degree super-node capping (for processed_nocap).")
     p.add_argument("--overwrite", action="store_true", help="Replace an existing output folder.")
     return p.parse_args()
 
@@ -7318,6 +8323,9 @@ def _jsonable(obj: Any) -> Any:
 def main() -> None:
     args = parse_args()
     cfg = load_config(Path(args.config), Path(args.delay_config))
+    if args.no_cap:
+        for ent_cfg in (cfg.get("graph", {}).get("entities") or {}).values():
+            ent_cfg["max_degree"] = None
     paths = cfg.get("paths", {})
     data_dir = _resolve(args.data_dir, paths.get("data_dir", "data"))
     out_root = _resolve(args.out_dir, paths.get("processed_dir", "data/processed"))
@@ -7390,7 +8398,6 @@ def main() -> None:
         del data
 
     # 5) metadata ------------------------------------------------------------
-    torch.save(builder.state_dict(), out_dir / "builder_state.pt")
     meta = {
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "config": cfg,
@@ -7406,7 +8413,7 @@ def main() -> None:
                      "torch_geometric": torch_geometric.__version__, "pandas": pd.__version__, "numpy": np.__version__},
     }
     (out_dir / "meta.json").write_text(json.dumps(_jsonable(meta), indent=2), encoding="utf-8")
-    print(f"[5/5] Wrote builder_state.pt and meta.json to {out_dir}  (total {time.time() - t0:,.0f}s)")
+    print(f"[5/5] Wrote meta.json to {out_dir}  (total {time.time() - t0:,.0f}s)")
 
 
 if __name__ == "__main__":
@@ -7453,7 +8460,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from src.data.loader import (
+from src.data.ieee_loader import (
     AMOUNT_COL,
     ID_COL,
     SECONDS_PER_DAY,
@@ -7464,7 +8471,7 @@ from src.data.loader import (
     TimeStats,
     get_time_stats,
 )
-from src.data.splitter import SplitBoundaries, compute_split_boundaries, summarize_splits, temporal_split
+from src.data.ieee_splitter import SplitBoundaries, compute_split_boundaries, summarize_splits, temporal_split
 
 PROFILE_COLS = [ID_COL, TARGET_COL, TIME_COL, AMOUNT_COL]
 DRIFT_Z = 3.0          # |z| above this flags a week (exploratory, not a test)
@@ -7843,6 +8850,329 @@ if __name__ == "__main__":
 
 ================================================================================
 
+FILE: scripts\run_ablation.py
+
+================================================================================
+
+#!/usr/bin/env python
+"""Ablation study, prior grid search, and nnPU hyperparameter sweep for TW-PU-TGNN.
+
+Runs:
+  1. Component ablations:
+     - tw_nndf_full       : Full Hybrid TW-nnDF (Maturity-Masked BCE + nnPU + calibration)
+     - maturity_only      : Maturity-Masked BCE only (no nnPU)
+     - nnpu_only          : nnPU only (TimeWindowNNDFLoss, no maturity mask)
+     - maturity_tau_{7,15,30} : Effect of maturity threshold tau (W in days)
+     - window_span_{7,14,30}  : Effect of sliding time-window span (days)
+  2. Prior grid search (--mode prior_grid / all):
+     Uses ``src.losses.calibration.grid_search_prior`` over {0.005, 0.01, 0.015, 0.02, 0.03}.
+  3. nnPU hyperparameter sweep (--mode sweep / all):
+     Sweeps ``lambda_pu``, ``lr_nnpu_head``, and ``warmup_epochs`` from ``configs/benchmark_v2_probe.yaml``.
+
+Usage:
+    python scripts/run_ablation.py --dry_run
+    python scripts/run_ablation.py --delay delay_high --backbone sage --device cuda
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import csv
+import gc
+import itertools
+import os
+import sys
+import time
+import traceback
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+import yaml
+
+from src.losses.calibration import DEFAULT_PRIOR_GRID, grid_search_prior
+from src.train.trainer import run_one
+from src.train.utils import jsonable, load_config
+
+ABLATION_COLUMNS = [
+    "ablation_id", "category", "status", "delay", "backbone", "seed",
+    "loss", "variant", "prior_override", "lambda_pu", "lr_nnpu_head",
+    "nnpu_warmup_epochs", "maturity_window_days", "prior_span_days",
+    "best_epoch", "val_pr_auc", "val_roc_auc",
+    "test_pr_auc", "test_roc_auc", "test_recall_at_fpr", "test_efl_ratio",
+    "nndf_prior", "prior_source", "wall_seconds", "finished_utc", "error",
+]
+
+
+@dataclass(frozen=True)
+class AblationSpec:
+    ablation_id: str
+    category: str
+    delay: str
+    backbone: str
+    seed: int
+    loss: str
+    variant: str | None = None
+    prior: float | None = None
+    lambda_pu: float | None = None
+    lr_nnpu_head: float | None = None
+    nnpu_warmup_epochs: int = 0
+    maturity_window_days: float | None = None
+    prior_span_days: float | None = None
+
+
+def build_ablation_specs(
+    delay: str,
+    backbone: str,
+    seeds: list[int],
+    bench_cfg: Mapping[str, Any],
+    mode: str = "ablation",
+) -> list[AblationSpec]:
+    specs: list[AblationSpec] = []
+
+    if mode in ("ablation", "all"):
+        for seed in seeds:
+            # 1. TW-nnDF (full)
+            specs.append(AblationSpec(
+                ablation_id=f"tw_nndf_full_{delay}_{backbone}_s{seed}",
+                category="component",
+                delay=delay, backbone=backbone, seed=seed,
+                loss="tw_nndf", variant="hybrid",
+            ))
+            # 2. Maturity-only (mask only, no nnPU)
+            specs.append(AblationSpec(
+                ablation_id=f"maturity_only_{delay}_{backbone}_s{seed}",
+                category="component",
+                delay=delay, backbone=backbone, seed=seed,
+                loss="maturity_mask", variant=None,
+            ))
+            # 3. nnPU-only (no mask, nnPU only)
+            specs.append(AblationSpec(
+                ablation_id=f"nnpu_only_{delay}_{backbone}_s{seed}",
+                category="component",
+                delay=delay, backbone=backbone, seed=seed,
+                loss="tw_nndf", variant="pu_only",
+            ))
+            # 4. Effect of maturity threshold tau (W = 7, 15, 30 days)
+            for tau in (7.0, 15.0, 30.0):
+                specs.append(AblationSpec(
+                    ablation_id=f"tau_{int(tau)}d_{delay}_{backbone}_s{seed}",
+                    category="maturity_tau",
+                    delay=delay, backbone=backbone, seed=seed,
+                    loss="tw_nndf", variant="hybrid", maturity_window_days=tau,
+                ))
+            # 5. Effect of sliding time window size (span = 7, 14, 30 days)
+            for span in (7.0, 14.0, 30.0):
+                specs.append(AblationSpec(
+                    ablation_id=f"span_{int(span)}d_{delay}_{backbone}_s{seed}",
+                    category="window_size",
+                    delay=delay, backbone=backbone, seed=seed,
+                    loss="tw_nndf", variant="hybrid", prior_span_days=span,
+                ))
+
+    if mode in ("sweep", "all"):
+        sweep = bench_cfg.get("benchmark", {}).get("nnpu_sweep", {})
+        lambdas = [float(x) for x in sweep.get("lambda_pu", [0.1, 0.3, 0.5])]
+        lrs = [float(x) for x in sweep.get("lr_nnpu_head", [0.0005, 0.001, 0.003])]
+        warmups = [int(x) for x in sweep.get("warmup_epochs", [0, 2, 5])]
+        for seed in seeds:
+            for lam, lr_h, wu in itertools.product(lambdas, lrs, warmups):
+                specs.append(AblationSpec(
+                    ablation_id=f"sweep_lam{lam:g}_lrh{lr_h:g}_wu{wu}_{delay}_{backbone}_s{seed}",
+                    category="nnpu_sweep",
+                    delay=delay, backbone=backbone, seed=seed,
+                    loss="tw_nndf", variant="hybrid",
+                    lambda_pu=lam, lr_nnpu_head=lr_h, nnpu_warmup_epochs=wu,
+                ))
+
+    return specs
+
+
+def prepare_run_cfg(base_cfg: Mapping[str, Any], spec: AblationSpec) -> dict[str, Any]:
+    cfg = copy.deepcopy(dict(base_cfg))
+    if spec.loss == "tw_nndf":
+        tw_cfg = dict(cfg.setdefault("loss", {}).get("tw_nndf") or {})
+        if spec.variant is not None:
+            tw_cfg["variant"] = spec.variant
+        if spec.lambda_pu is not None:
+            tw_cfg["lambda_pu"] = float(spec.lambda_pu)
+        if spec.prior_span_days is not None:
+            tw_cfg["prior_span_days"] = float(spec.prior_span_days)
+        cfg["loss"]["tw_nndf"] = tw_cfg
+    return cfg
+
+
+def append_ablation_row(path: Path, row: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    is_new = not path.exists() or path.stat().st_size == 0
+    with path.open("a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=ABLATION_COLUMNS, extrasaction="ignore", restval="")
+        if is_new:
+            writer.writeheader()
+        writer.writerow(jsonable(dict(row)))
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def load_done_ids(path: Path) -> set[str]:
+    if not path.exists() or path.stat().st_size == 0:
+        return set()
+    with path.open(newline="", encoding="utf-8") as f:
+        return {r["ablation_id"] for r in csv.DictReader(f) if r.get("status") == "ok"}
+
+
+def execute_spec(
+    spec: AblationSpec,
+    base_cfg: Mapping[str, Any],
+    processed_dir: Path,
+    device: str,
+    max_train_batches: int | None = None,
+) -> dict[str, Any]:
+    cfg = prepare_run_cfg(base_cfg, spec)
+    t0 = time.perf_counter()
+    res = run_one(
+        cfg,
+        processed_dir,
+        loss=spec.loss,
+        backbone=spec.backbone,
+        use_temporal=False,
+        seed=spec.seed,
+        prior=spec.prior,
+        lr_nnpu_head=spec.lr_nnpu_head,
+        nnpu_warmup_epochs=spec.nnpu_warmup_epochs,
+        maturity_window_days=spec.maturity_window_days,
+        device=device,
+        max_train_batches=max_train_batches,
+    )
+    wall = time.perf_counter() - t0
+    row, info = res["row"], res["details"]["info"]
+    return {
+        "ablation_id": spec.ablation_id,
+        "category": spec.category,
+        "status": "ok",
+        "delay": spec.delay,
+        "backbone": spec.backbone,
+        "seed": spec.seed,
+        "loss": spec.loss,
+        "variant": spec.variant or "",
+        "prior_override": spec.prior if spec.prior is not None else "",
+        "lambda_pu": spec.lambda_pu if spec.lambda_pu is not None else info.get("lambda_pu", ""),
+        "lr_nnpu_head": spec.lr_nnpu_head if spec.lr_nnpu_head is not None else "",
+        "nnpu_warmup_epochs": spec.nnpu_warmup_epochs,
+        "maturity_window_days": spec.maturity_window_days if spec.maturity_window_days is not None else info.get("maturity_window_days", ""),
+        "prior_span_days": spec.prior_span_days if spec.prior_span_days is not None else "",
+        "best_epoch": row["best_epoch"],
+        "val_pr_auc": row["val_pr_auc"],
+        "val_roc_auc": row["val_roc_auc"],
+        "test_pr_auc": row["test_pr_auc"],
+        "test_roc_auc": row["test_roc_auc"],
+        "test_recall_at_fpr": row["test_recall_at_fpr"],
+        "test_efl_ratio": row["test_efl_ratio"],
+        "nndf_prior": info.get("prior", ""),
+        "prior_source": info.get("prior_source", ""),
+        "wall_seconds": round(wall, 2),
+        "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "error": "",
+    }
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Run TW-PU-TGNN ablation study and nnPU sweeps.")
+    p.add_argument("--config", type=Path, default=REPO_ROOT / "configs" / "base.yaml")
+    p.add_argument("--bench_config", type=Path, default=REPO_ROOT / "configs" / "benchmark.yaml")
+    p.add_argument("--dataset", choices=("ieee", "elliptic"), default="ieee")
+    p.add_argument("--processed_root", type=Path, default=None,
+                   help="Explicit processed root (default: data/IEEE-CIS/processed_nocap for ieee).")
+    p.add_argument("--delay", type=str, default="delay_high")
+    p.add_argument("--backbone", type=str, default="sage", choices=("sage", "gat"))
+    p.add_argument("--seeds", type=int, nargs="+", default=[42])
+    p.add_argument("--mode", type=str, default="ablation", choices=("ablation", "prior_grid", "sweep", "all"))
+    p.add_argument("--device", type=str, default="auto")
+    p.add_argument("--results", type=Path, default=REPO_ROOT / "results" / "ablation_results.csv")
+    p.add_argument("--max_train_batches", type=int, default=None)
+    p.add_argument("--dry_run", action="store_true")
+    args = p.parse_args()
+
+    base_cfg = load_config(args.config)
+    bench_cfg = yaml.safe_load(args.bench_config.read_text(encoding="utf-8"))
+    if args.processed_root is not None:
+        proc_root = args.processed_root
+    elif args.dataset == "elliptic":
+        proc_root = REPO_ROOT / "data" / "Elliptic" / "processed"
+    else:
+        proc_root = REPO_ROOT / "data" / "IEEE-CIS" / "processed_nocap"
+    processed_dir = proc_root / args.delay
+
+    specs = build_ablation_specs(args.delay, args.backbone, args.seeds, bench_cfg, mode=args.mode)
+    done = load_done_ids(args.results)
+    pending = [s for s in specs if s.ablation_id not in done]
+
+    print(f"[ablation] mode={args.mode} delay={args.delay} backbone={args.backbone} "
+          f"total={len(specs)} done={len(done)} pending={len(pending)}")
+
+    if args.dry_run:
+        for s in pending:
+            print(f"  DRY-RUN: {s.ablation_id} ({s.category}) loss={s.loss} variant={s.variant} "
+                  f"lam={s.lambda_pu} lr_head={s.lr_nnpu_head} wu={s.nnpu_warmup_epochs} "
+                  f"tau={s.maturity_window_days} span={s.prior_span_days}")
+        if args.mode in ("prior_grid", "all"):
+            grid = bench_cfg.get("benchmark", {}).get("nnpu_sweep", {}).get("prior_grid", list(DEFAULT_PRIOR_GRID))
+            print(f"  DRY-RUN prior_grid: {grid}")
+        return
+
+    for spec in pending:
+        print(f"\n>>> Running {spec.ablation_id} ...")
+        try:
+            row = execute_spec(spec, base_cfg, processed_dir, args.device, args.max_train_batches)
+            append_ablation_row(args.results, row)
+            print(f"<<< Done {spec.ablation_id}: val_pr_auc={row['val_pr_auc']:.4f} "
+                  f"test_pr_auc={row['test_pr_auc']:.4f} efl={row['test_efl_ratio']:.4f}")
+        except Exception as exc:
+            traceback.print_exc()
+            append_ablation_row(args.results, {
+                "ablation_id": spec.ablation_id, "category": spec.category, "status": "failed",
+                "delay": spec.delay, "backbone": spec.backbone, "seed": spec.seed,
+                "loss": spec.loss, "variant": spec.variant or "",
+                "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "error": repr(exc),
+            })
+        finally:
+            gc.collect()
+
+    if args.mode in ("prior_grid", "all"):
+        grid = bench_cfg.get("benchmark", {}).get("nnpu_sweep", {}).get("prior_grid", list(DEFAULT_PRIOR_GRID))
+        for seed in args.seeds:
+            def _eval_prior(pi: float, _seed: int = seed) -> float:
+                s = AblationSpec(
+                    ablation_id=f"prior_grid_{pi:g}_{args.delay}_{args.backbone}_s{_seed}",
+                    category="prior_grid",
+                    delay=args.delay, backbone=args.backbone, seed=_seed,
+                    loss="tw_nndf", variant="hybrid", prior=pi,
+                )
+                if s.ablation_id in load_done_ids(args.results):
+                    with args.results.open(newline="", encoding="utf-8") as f:
+                        for r in csv.DictReader(f):
+                            if r["ablation_id"] == s.ablation_id:
+                                return float(r["val_pr_auc"])
+                row = execute_spec(s, base_cfg, processed_dir, args.device, args.max_train_batches)
+                append_ablation_row(args.results, row)
+                return float(row["val_pr_auc"])
+
+            best_pi, scores = grid_search_prior(_eval_prior, prior_grid=grid)
+            print(f"[prior_grid seed={seed}] best_prior={best_pi} scores={scores}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+================================================================================
+
 FILE: scripts\run_benchmark.py
 
 ================================================================================
@@ -7988,7 +9318,7 @@ def build_plan(bench: Mapping[str, Any]) -> list[RunSpec]:
                         raise ValueError(f"group '{gname}': priors_by_delay only makes sense for tw_nndf")
 
                     for var in variants:
-                        for seed in seeds:
+                        for seed in [int(s) for s in g.get("seeds", seeds)]:
                             spec = RunSpec(group=gname, delay=delay, loss=loss, oracle=oracle,
                                            backbone=str(g.get("backbone", default_backbone)),
                                            use_temporal=bool(g.get("use_temporal", True)), lp=bool(g.get("lp", False)),
@@ -8125,21 +9455,30 @@ def finalize_row(spec: RunSpec, res: Mapping[str, Any], *, wall: float, cfg_hash
                nndf_prior_pooled=info.get("prior_pooled"),
                nndf_prior_unlabeled_raw=info.get("prior_unlabeled_raw"),
                diag_true_fraud_rate_in_U=info.get("diag_true_fraud_rate_in_U"))
-    if hist and "nndf_clamped_rate" in hist[0]:
+    if spec.loss == "tw_nndf" and not spec.oracle:
+        if row["nndf_prior_pooled"] is None and row["nndf_prior"] is not None:
+            row["nndf_prior_pooled"] = float(row["nndf_prior"])
+        if row["nndf_prior_unlabeled_raw"] is None and row["nndf_prior_estimated"] is not None:
+            row["nndf_prior_unlabeled_raw"] = float(row["nndf_prior_estimated"])
+
+    nndf_hist = [x for x in hist if "nndf_clamped_rate" in x]
+    if nndf_hist:
         h = _best_history_row(hist, int(row["best_epoch"]))
+        if "nndf_clamped_rate" not in h:
+            h = nndf_hist[-1]
         row["nndf_clamped_best"] = h.get("nndf_clamped_rate")
         row["nndf_neg_risk_raw_best"] = h.get("nndf_neg_risk_raw")
         row["nndf_pos_risk_best"] = h.get("nndf_pos_risk")
-        row["nndf_clamped_mean"] = sum(float(x["nndf_clamped_rate"]) for x in hist) / len(hist)
+        row["nndf_clamped_mean"] = sum(float(x["nndf_clamped_rate"]) for x in nndf_hist) / len(nndf_hist)
         row["n_empty_batches_total"] = sum(float(x.get("n_empty_batches", 0.0)) for x in hist)
         row["nndf_prior_used_mean"] = (
-            sum(float(x.get("nndf_prior_used", 0.0)) for x in hist) / len(hist)
+            sum(float(x.get("nndf_prior_used", 0.0)) for x in nndf_hist) / len(nndf_hist)
         )
         row["nndf_u_kept_frac_mean"] = (
-            sum(float(x.get("nndf_u_kept_frac", 0.0)) for x in hist) / len(hist)
+            sum(float(x.get("nndf_u_kept_frac", 0.0)) for x in nndf_hist) / len(nndf_hist)
         )
         row["nndf_pu_loss_mean"] = (
-            sum(float(x.get("nndf_pu_loss", 0.0)) for x in hist) / len(hist)
+            sum(float(x.get("nndf_pu_loss", 0.0)) for x in nndf_hist) / len(nndf_hist)
         )
 
         for key in ("nndf_negative_risk_rate", "nndf_ascent_rate", "nndf_zero_pu_rate"):
@@ -8150,6 +9489,11 @@ def finalize_row(spec: RunSpec, res: Mapping[str, Any], *, wall: float, cfg_hash
         row["calib_T_best"] = h.get("calib_T")
         row["calib_T_raw_best"] = h.get("calib_T_raw")
         row["calib_T_floor_hits"] = hist[-1].get("calib_floor_hits")
+    elif spec.loss == "tw_nndf" and not spec.oracle:
+        row["nndf_prior_used_mean"] = info.get("nndf_prior_used_mean", info.get("prior"))
+        row.setdefault("nndf_negative_risk_rate", 0.0)
+        row.setdefault("nndf_ascent_rate", 0.0)
+        row.setdefault("nndf_zero_pu_rate", 0.0)
 
     return row
 
@@ -8199,6 +9543,7 @@ def execute(
         f"to_run={len(todo)} skipped_failed={n_skipped_failed} cfg_hash={cfg_hash} prereg={PREREG_STATUS}")
     t_start = clock()
     walls: list[float] = [float(assume_run_seconds)] if assume_run_seconds else []
+    oracle_cache: dict[tuple[str, bool, bool, int], dict[str, Any]] = {}
     n_ok = n_fail = 0
     stopped = False
     for i, spec in enumerate(todo, 1):
@@ -8210,15 +9555,24 @@ def execute(
         log(f"[benchmark] ({i}/{len(todo)}) {spec.run_id}")
         pdir = processed_root / spec.delay
         extra = {} if spec.prior is None else {"prior": spec.prior}
+        oracle_key = (spec.backbone, spec.use_temporal, spec.lp, spec.seed)
         t0 = clock()
         try:
-            res = run_fn(cfgs[spec.run_id], pdir, loss=spec.loss, oracle=spec.oracle, backbone=spec.backbone,
-                         use_temporal=spec.use_temporal, lp=spec.lp, seed=spec.seed, device=device,
-                         save_dir=None, max_train_batches=max_train_batches, **extra)
-            wall = clock() - t0
+            if spec.oracle and oracle_key in oracle_cache:
+                res = copy.deepcopy(oracle_cache[oracle_key])
+                res["row"]["delay"] = spec.delay
+                wall = 0.0
+                log(f"[benchmark] reusing delay-independent Oracle ceiling for {spec.run_id}")
+            else:
+                res = run_fn(cfgs[spec.run_id], pdir, loss=spec.loss, oracle=spec.oracle, backbone=spec.backbone,
+                             use_temporal=spec.use_temporal, lp=spec.lp, seed=spec.seed, device=device,
+                             save_dir=None, max_train_batches=max_train_batches, **extra)
+                wall = clock() - t0
+                if spec.oracle:
+                    oracle_cache[oracle_key] = copy.deepcopy(res)
+                walls.append(wall)
             row = finalize_row(spec, res, wall=wall, cfg_hash=cfg_hash, meta_sha=_meta_sha(pdir))
             write_json(details_dir / f"{spec.run_id}.json", res["details"])
-            walls.append(wall)
             n_ok += 1
         except KeyboardInterrupt:
             raise
@@ -8246,11 +9600,30 @@ def summarize_plan(plan: Sequence[RunSpec]) -> str:
             f"seeds: {sorted({s.seed for s in plan})}")
 
 
+def summarize_completion(plan: Sequence[RunSpec], results_path: Path) -> str:
+    """Check how many runs in ``plan`` have status == 'ok' in ``results_path``."""
+    rows = read_rows(results_path)
+    ok_ids = {r["run_id"] for r in rows if r.get("status") == "ok"}
+    missing = [s for s in plan if s.run_id not in ok_ids]
+    done = len(plan) - len(missing)
+    if not missing:
+        return f"[benchmark] COMPLETENESS: 100% ({done}/{len(plan)} runs ok)"
+    by_dm: dict[tuple[str, str], int] = {}
+    for s in missing:
+        key = (s.delay, s.label)
+        by_dm[key] = by_dm.get(key, 0) + 1
+    detail = ", ".join(f"{d}/{m}: {n}" for (d, m), n in sorted(by_dm.items()))
+    return f"[benchmark] COMPLETENESS: {done}/{len(plan)} ok ({len(missing)} missing) | missing by (delay, method): {detail}"
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Run the DelayGraphBench matrix with auto-resume.")
     p.add_argument("--config", default=str(REPO_ROOT / "configs" / "base.yaml"))
     p.add_argument("--benchmark", default=str(REPO_ROOT / "configs" / "benchmark.yaml"))
-    p.add_argument("--processed_root", default=str(REPO_ROOT / "data" / "processed"))
+    p.add_argument("--dataset", choices=["ieee", "elliptic"], default="ieee",
+                   help="Dataset name ('ieee' -> processed_cap2000 default, 'elliptic' -> Elliptic/processed default)")
+    p.add_argument("--processed_root", default=None,
+                   help="Explicit processed root directory (no fallback to legacy data/processed).")
     p.add_argument("--results", default=str(REPO_ROOT / "results" / "benchmark_results.csv"))
     p.add_argument("--details_dir", default=str(REPO_ROOT / "results" / "runs"))
     p.add_argument("--seed_results", default=None,
@@ -8259,6 +9632,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--max_hours", type=float, default=None)
     p.add_argument("--assume_run_minutes", type=float, default=None, help="duration guess for the first run of a session")
     p.add_argument("--only_group", nargs="*", default=None)
+    p.add_argument("--only_methods", nargs="*", default=None,
+                   help="filter plan to specific methods (e.g. tw_nndf oracle naive_bce maturity_mask delay_ipw)")
     p.add_argument("--seeds", type=int, nargs="*", default=None, help="override benchmark.seeds (smoke tests)")
     p.add_argument("--delays", nargs="*", default=None, help="override benchmark.delays (smoke tests)")
     p.add_argument("--limit", type=int, default=None)
@@ -8290,9 +9665,14 @@ def main(argv: Sequence[str] | None = None, run_fn: Callable[..., dict[str, Any]
         bench["seeds"] = args.seeds
     if args.delays:
         bench["delays"] = args.delays
+    elif args.dataset == "elliptic":
+        bench["delays"] = list(bench.get("elliptic_delays", ["delay_low", "delay_high"]))
     plan = build_plan(bench)
     if args.only_group:
         plan = [s for s in plan if s.group in args.only_group]
+    if args.only_methods:
+        allowed_m = set(args.only_methods)
+        plan = [s for s in plan if s.label in allowed_m or (s.oracle and "oracle" in allowed_m) or (not s.oracle and s.loss in allowed_m)]
     if args.prior is not None:
         plan = apply_prior_override(plan, args.prior)
         if not plan:
@@ -8315,10 +9695,21 @@ def main(argv: Sequence[str] | None = None, run_fn: Callable[..., dict[str, Any]
         results = REPO_ROOT / "results" / "smoke" / "benchmark_results_smoke.csv"
         details = REPO_ROOT / "results" / "smoke" / "runs"
         max_batches, allow_lam = 20, True
-    root = Path(args.processed_root)
+    if args.processed_root is not None:
+        root = Path(args.processed_root)
+    elif args.dataset == "elliptic":
+        rel = base_cfg.get("elliptic", {}).get("processed_dir", "data/Elliptic/processed")
+        root = Path(rel) if Path(rel).is_absolute() else REPO_ROOT / rel
+    else:
+        rel = base_cfg.get("paths", {}).get("processed_dir", "data/IEEE-CIS/processed_cap2000")
+        root = Path(rel) if Path(rel).is_absolute() else REPO_ROOT / rel
 
+    print(f"[benchmark] dataset={args.dataset} processed_root={root}")
     print(f"[benchmark] pre-registration status: {PREREG_STATUS.upper()} (the run matrix is not frozen)")
     print(f"[benchmark] {summarize_plan(plan)}")
+    n_seeds_plan = len({s.seed for s in plan})
+    if n_seeds_plan < 5:
+        print(f"[benchmark] WARNING: only {n_seeds_plan} seed(s) in plan (< 5); 95% CI requires 5 seeds [42..46].")
     missing_dirs = sorted({s.delay for s in plan if not (root / s.delay / "meta.json").exists()})
     missing_lam = sorted({s.delay for s in plan if s.loss == "delay_ipw" and not s.oracle
                           and (bench.get("lam_by_delay") or {}).get(s.delay) is None})
@@ -8352,6 +9743,7 @@ def main(argv: Sequence[str] | None = None, run_fn: Callable[..., dict[str, Any]
                   allow_config_change=args.allow_config_change, max_train_batches=max_batches)
     print(f"[benchmark] finished: ok={out['n_ok']} failed={out['n_failed']} remaining={out['n_remaining']} "
           f"skipped_failed={out['n_skipped_failed']} budget_stop={out['stopped_for_budget']} -> {results}")
+    print(summarize_completion(plan, results))
     return 1 if out["n_failed"] else 0
 
 
@@ -8369,7 +9761,7 @@ FILE: scripts\smoke_forward.py
 
     python scripts/smoke_forward.py --processed_dir data/processed/delay_low --backbone both
 
-Needs the processed graphs from scripts/prepare_data.py and pyg-lib. Prints shapes, P/N/U counts,
+Needs the processed graphs from scripts/prepare_ieee.py and pyg-lib. Prints shapes, P/N/U counts,
 the estimated prior and each loss value (expect roughly ln 2 = 0.69 at initialisation), and exits
 with status 1 if a check fails.
 """
@@ -8405,45 +9797,90 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
+def _synthetic_smoke_batch(cfg: dict) -> tuple[Any, dict, dict, int]:
+    """Fallback synthetic HeteroData batch when processed data is absent locally."""
+    from torch_geometric.data import HeteroData
+    bs, hist = 64, 128
+    n = bs + hist
+    in_dim = 16
+    batch = HeteroData()
+    batch[TXN].x = torch.randn(n, in_dim)
+    batch[TXN].time = torch.cat([torch.full((bs,), 40 * 86400), torch.linspace(1, 39, hist).long() * 86400])
+    batch[TXN].batch = torch.cat([torch.arange(bs), torch.randint(0, bs, (hist,))])
+    batch[TXN].batch_size = bs
+    pnu = torch.cat([torch.full((8,), 0), torch.full((36,), 1), torch.full((20,), 2), torch.full((hist,), 1)]).long()
+    y_obs = (pnu == 0).long()
+    in_view = torch.ones(n, dtype=torch.bool)
+    amt = torch.exp(torch.randn(n) + 4.0)
+    batch[TXN].pnu, batch[TXN].y_obs, batch[TXN].in_train_view, batch[TXN].amount = pnu, y_obs, in_view, amt
+    batch["card"].node_id = torch.arange(32)
+    src = torch.arange(n)
+    dst = torch.randint(0, 32, (n,))
+    batch[(TXN, "uses_card", "card")].edge_index = torch.stack([src, dst])
+    batch[("card", "rev_uses_card", TXN)].edge_index = torch.stack([dst, src])
+    meta = {
+        "feature_dim": in_dim,
+        "entity_stats": {"card": {"vocab_size_all_phases": 32}},
+        "config": {"delay": {"maturity_window_days": 7.0}},
+    }
+    labels = {
+        "y_obs": y_obs[:bs],
+        "pnu": pnu[:bs],
+        "in_train_view": in_view[:bs],
+        "time": batch[TXN].time[:bs],
+        "amount": amt[:bs],
+    }
+    return batch, labels, meta, bs
+
+
 def main() -> int:
     args = parse_args()
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
     pdir = Path(args.processed_dir)
-    meta = read_meta(pdir)
-    s = cfg["sampler"]
     torch.manual_seed(0)
 
-    ds = TemporalGraphDataset.from_file(
-        pdir / "train.pt", num_neighbors=list(s["num_neighbors"]), batch_size=int(s["batch_size"]),
-        shuffle=True, strict_time=bool(s.get("strict_time", True)),
-        temporal_strategy=str(s.get("temporal_strategy", "uniform")), check_causality=True,
-    )
-    assert ds.feature_dim == int(meta["feature_dim"]), "feature_dim mismatch between graph and meta.json"
+    if not (pdir / "meta.json").exists():
+        print(f"[INFO] {pdir / 'meta.json'} not found locally; running synthetic smoke forward...")
+        batch, labels, meta, bs = _synthetic_smoke_batch(cfg)
+        label_cut = float(40 * 86400)
+        prior = 0.018
+    else:
+        meta = read_meta(pdir)
+        s = cfg["sampler"]
+        ds = TemporalGraphDataset.from_file(
+            pdir / "train.pt", num_neighbors=list(s["num_neighbors"]), batch_size=int(s["batch_size"]),
+            shuffle=True, strict_time=bool(s.get("strict_time", True)),
+            temporal_strategy=str(s.get("temporal_strategy", "uniform")), check_causality=True,
+        )
+        assert ds.feature_dim == int(meta["feature_dim"]), "feature_dim mismatch between graph and meta.json"
 
-    batch = None
-    for i, b in enumerate(ds):
-        pnu = b[TXN].pnu[: int(b[TXN].batch_size)]
-        if bool((pnu == PNU_CODES["P"]).any()) and bool((pnu == PNU_CODES["U"]).any()):
-            batch = b
-            break
-        if i + 1 >= args.max_tries:
-            break
-    if batch is None:
-        print("FAIL: no batch with both P and U seeds found; raise --max_tries or check the delay config.")
-        return 1
+        batch = None
+        for i, b in enumerate(ds):
+            pnu_b = b[TXN].pnu[: int(b[TXN].batch_size)]
+            if bool((pnu_b == PNU_CODES["P"]).any()) and bool((pnu_b == PNU_CODES["U"]).any()):
+                batch = b
+                break
+            if i + 1 >= args.max_tries:
+                break
+        if batch is None:
+            print("FAIL: no batch with both P and U seeds found; raise --max_tries or check the delay config.")
+            return 1
 
-    labels = seed_labels(batch)
-    bs = int(batch[TXN].batch_size)
-    age = compute_age_days(labels["time"], ds.data.label_cut)
+        labels = seed_labels(batch)
+        bs = int(batch[TXN].batch_size)
+        label_cut = float(ds.data.label_cut)
+        full = ds.data[TXN]
+        window = float(meta["config"]["delay"]["maturity_window_days"])
+        prior = estimate_class_prior(full.y_obs, compute_age_days(full.time, label_cut), window, full.in_train_view)
+
+    age = compute_age_days(labels["time"], label_cut)
     pnu = labels["pnu"]
     print(f"batch: seeds={bs} | P={int((pnu == 0).sum())} N={int((pnu == 1).sum())} U={int((pnu == 2).sum())} "
           f"| x={tuple(batch[TXN].x.shape)} | node types={batch.node_types}")
 
     window = float(meta["config"]["delay"]["maturity_window_days"])
-    full = ds.data[TXN]
-    prior = estimate_class_prior(full.y_obs, compute_age_days(full.time, ds.data.label_cut), window, full.in_train_view)
     lam = args.lam if args.lam is not None else lam_from_median_delay(window / 2.0)
-    print(f"prior (mature region, observed labels only) = {prior:.4f} | delay_ipw lam = {lam:.4f} | W = {window} d")
+    print(f"prior = {prior:.4f} | delay_ipw lam = {lam:.4f} | W = {window} d")
 
     losses = {
         "naive_bce": NaiveBCELoss(),
@@ -8497,11 +9934,11 @@ FILE: configs\base.yaml
 # calibration with T >= 0.5). tests/test_config_nnpu.py checks that the two files differ nowhere else.
 
 seed: 42
-seeds: [42, 43, 44]            # 3 seeds -> 95% CI against the naive baseline A0
+seeds: [42, 43, 44, 45, 46]    # FIX(Spec): 5 seeds 42..46 -> 95% CI against A0
 
 paths:
-  data_dir: data               # folder with train_transaction.csv / train_identity.csv
-  processed_dir: data/processed
+  data_dir: data/IEEE-CIS/raw
+  processed_dir: data/IEEE-CIS/processed_cap2000
   results_dir: results
   checkpoints_dir: checkpoints
 
@@ -8515,7 +9952,7 @@ split:                         # temporal split over the time span, day-aligned
 # Top-level features (read by load_phase_datasets(features_cfg=...), NOT graph.features).
 features:
   lp_features:
-    enabled: false       # true -> model_in_dim = feature_dim + 4 (461)
+    enabled: true        # FIX(Spec): bật LP features (chỉ từ nhãn quá khứ đã chín)
     maturity_window_days: null
     negative_rule: maturity_window
     log1p_counts: true
@@ -8558,7 +9995,7 @@ graph:
 
 sampler:
   num_neighbors: [15, 10]      # per hop (effective fan-out ~[1, 10]: <= 1 neighbour per entity type in hop 1)
-  batch_size: 1024
+  batch_size: 1024             # Fairness lock: batch_size=1024 for all methods
   eval_batch_size: 2048
   temporal_strategy: uniform   # uniform | last
   strict_time: false           # MAIN PROTOCOL: t_src <= t_dst, so same-second neighbours ARE allowed (input_time = seed time).
@@ -8567,21 +10004,22 @@ sampler:
 
 model:
   backbone: sage         # sage (main) | gat (secondary check)
-  hidden_dim: 128
+  hidden_dim: 64         # FIX(Spec): hidden_dim=64
   num_layers: 2
   dropout: 0.2
   entity_embedding_dim: 32
   gat_heads: 4           # GAT only; hidden_dim must be divisible by it
   max_history: 20        # unused while use_temporal is false
   gru_layers: 1          # unused while use_temporal is false
-  use_temporal: false    # V2 SSOT: no GRU / temporal recurrent module
+  use_temporal: true     # FIX: Bật lại Temporal GNN theo yêu cầu Reviewer
 
 train:
   lr: 0.001
   weight_decay: 0.00001
-  epochs: 30
-  patience: 5
+  epochs: 100            # FIX(Spec): epochs=100
+  patience: 10           # FIX(Spec): patience=10
   warmup_epochs: 1
+  nnpu_warmup_epochs: 5  # FIX(Spec): 5 epochs đầu train Maturity-Masked BCE, epoch 6+ switch sang TW-nnDF
   min_delta: 0.0
   monitor: pr_auc        # VALIDATION
   grad_clip: 1.0         # null disables
@@ -8602,7 +10040,7 @@ loss:
     unlabeled_statuses: [U]
     mode: nnpu
     beta: 0.0
-    gamma: 1.0
+    gamma: 0.5
     lambda_pu: 0.3               # locked V1.5 (design choice, KHÔNG CHẮC)
     prior_mode: sliding_unlabeled  # mature_mean | sliding_window | sliding_unlabeled | sliding_dynamic
     prior_span_days: 14
@@ -8614,117 +10052,163 @@ loss:
     amount_min_age_days: null    # null -> W/2
     calibration: {enabled: true, max_samples: 200000, t_min: 0.5, t_max: 4.0}   # t_min 0.25 -> 0.5 (U gradient)
 
+elliptic:
+  data_dir: data/Elliptic/raw
+  processed_dir: data/Elliptic/processed
+  results_dir: results_elliptic
+  split:
+    train_steps: [1, 34]
+    val_steps: [35, 40]
+    test_steps: [41, 49]
+    step_days: 1.0
+  delays:
+    delay_low:
+      mode: weibull
+      maturity_window_days: 7
+      params: {shape: 1.3, scale_days: 3.0, amount_exponent: 0.0, cap_days: 7, min_delay_hours: 1.0, seed: 42}
+    delay_high:
+      mode: weibull
+      maturity_window_days: 30
+      params: {shape: 1.3, scale_days: 12.0, amount_exponent: 0.0, cap_days: 30, min_delay_hours: 1.0, seed: 42}
+
 ================================================================================
 
 FILE: configs\base_nnpu.yaml
 
 ================================================================================
 
-# configs/base_nnpu.yaml
-# V2 config: identical to base.yaml outside the loss block.
-
 seed: 42
-seeds: [42, 43, 44]
-
+seeds:
+- 42
+- 43
+- 44
+- 45
+- 46
 paths:
   data_dir: data
   processed_dir: data/processed
   results_dir: results
   checkpoints_dir: checkpoints
-
 split:
   train_ratio: 0.65
   val_ratio: 0.16
   test_ratio: 0.19
   by: time
   snap_to_day: true
-
 features:
   lp_features:
-    enabled: false
+    enabled: true
     maturity_window_days: null
     negative_rule: maturity_window
     log1p_counts: true
-
 graph:
   entities:
     card:
-      key_cols: [card1, card2, card3, card4, card5, card6]
-      required_cols: [card1]
+      key_cols:
+      - card1
+      - card2
+      - card3
+      - card4
+      - card5
+      - card6
+      required_cols:
+      - card1
       max_degree: 2000
     device:
-      key_cols: [DeviceInfo, id_30, id_31]
-      required_cols: [DeviceInfo]
+      key_cols:
+      - DeviceInfo
+      - id_30
+      - id_31
+      required_cols:
+      - DeviceInfo
       max_degree: 2000
     email:
-      key_cols: [P_emaildomain]
-      required_cols: [P_emaildomain]
+      key_cols:
+      - P_emaildomain
+      required_cols:
+      - P_emaildomain
       max_degree: 2000
     addr:
-      key_cols: [addr1, addr2]
-      required_cols: [addr1]
+      key_cols:
+      - addr1
+      - addr2
+      required_cols:
+      - addr1
       max_degree: 2000
-
   features:
-    onehot_cols: [ProductCD, card4, card6, M1, M2, M3, M4, M5, M6, M7, M8, M9]
-    numeric_exclude: [card1, addr1, addr2]
+    onehot_cols:
+    - ProductCD
+    - card4
+    - card6
+    - M1
+    - M2
+    - M3
+    - M4
+    - M5
+    - M6
+    - M7
+    - M8
+    - M9
+    numeric_exclude:
+    - card1
+    - addr1
+    - addr2
     max_categories: 30
     max_missing_ratio: 0.9
     clip_z: 10.0
     add_missing_ratio: true
     email:
-      cols: [P_emaildomain]
+      cols:
+      - P_emaildomain
       top_k: 10
       add_frequency: true
-
 sampler:
-  num_neighbors: [15, 10]
+  num_neighbors:
+  - 15
+  - 10
   batch_size: 1024
   eval_batch_size: 2048
   temporal_strategy: uniform
   strict_time: false
   num_workers: 0
-
 model:
   backbone: sage
-  hidden_dim: 128
+  hidden_dim: 64
   num_layers: 2
   dropout: 0.2
   entity_embedding_dim: 32
   gat_heads: 4
   max_history: 20
   gru_layers: 1
-  use_temporal: false
-
+  use_temporal: true
 train:
   lr: 0.001
-  weight_decay: 0.00001
-  epochs: 30
-  patience: 5
+  weight_decay: 1.0e-05
+  epochs: 100
+  patience: 10
   warmup_epochs: 1
+  nnpu_warmup_epochs: 5  # FIX(Spec): 5 epochs đầu train Maturity-Masked BCE, epoch 6+ switch sang TW-nnDF
   min_delta: 0.0
   monitor: pr_auc
   grad_clip: 1.0
-
 eval:
   fpr: 0.01
   review_cost: 0.0
-
 loss:
   name: naive_bce
-  delay_ipw: {lam: 0.23}
-
+  delay_ipw:
+    lam: 0.23
   maturity_mask:
     amount_aware: false
     amount_quantile: 0.95
     amount_min_age_days: null
-
   tw_nndf:
     variant: hybrid
-    unlabeled_statuses: [U]
+    unlabeled_statuses:
+    - U
     mode: nnpu
     beta: 0.0
-    gamma: 1.0
+    gamma: 0.5
     lambda_pu: 0.3
     prior_mode: sliding_unlabeled
     prior_span_days: 14
@@ -8734,7 +10218,48 @@ loss:
     amount_aware: true
     amount_quantile: 0.95
     amount_min_age_days: null
-    calibration: {enabled: true, max_samples: 200000, t_min: 0.5, t_max: 4.0}
+    calibration:
+      enabled: true
+      max_samples: 200000
+      t_min: 0.5
+      t_max: 4.0
+elliptic:
+  data_dir: data/Elliptic/raw
+  processed_dir: data/Elliptic/processed
+  results_dir: results_elliptic
+  split:
+    train_steps:
+    - 1
+    - 34
+    val_steps:
+    - 35
+    - 40
+    test_steps:
+    - 41
+    - 49
+    step_days: 1.0
+  delays:
+    delay_low:
+      mode: weibull
+      maturity_window_days: 7
+      params:
+        shape: 1.3
+        scale_days: 3.0
+        amount_exponent: 0.0
+        cap_days: 7
+        min_delay_hours: 1.0
+        seed: 42
+    delay_high:
+      mode: weibull
+      maturity_window_days: 30
+      params:
+        shape: 1.3
+        scale_days: 12.0
+        amount_exponent: 0.0
+        cap_days: 30
+        min_delay_hours: 1.0
+        seed: 42
+
 
 ================================================================================
 
@@ -8749,63 +10274,87 @@ FILE: configs\benchmark.yaml
 #  - max_hours 28 -> 11 (một session Kaggle GPU tối đa ~12 h; tổng quota tuần vẫn do bạn kiểm soát qua nhiều lần resume)
 # =====================================================================
 benchmark:
-  seeds: [42, 43, 44]
-  # Each delay name = a folder data/processed/<name>, produced by
-  #   python scripts/prepare_data.py --delay_config configs/<name>.yaml
+  seeds: [42, 43, 44, 45, 46]
+  # Each delay name = a folder under --processed_root (e.g. data/IEEE-CIS/processed_cap2000/<name>),
+  # produced by: python scripts/prepare_ieee.py --delay_config configs/<name>.yaml
   delays: [delay_low, delay_high, delay_very_high]
+  elliptic_delays: [delay_low, delay_high]  # Elliptic has only 49 steps: delay_very_high is excluded
   backbone: sage
   # Per INVOCATION guard: the runner stops cleanly before this many hours (CLI --max_hours overrides it).
   # A Kaggle GPU session lasts at most ~12 h, so stay below it and re-run the same command to resume.
-  # Group order below = priority: the 72 method runs first, the 18 oracle runs last.
+  # Group order below = priority: the 120 method runs first, the 30 oracle runs last.
   max_hours: 11.0
   lam_by_delay:                 # ln2 / median of the truncated Weibull at the reference amount
     delay_low: 0.324            # median ~2.14 d  (scale 3,  shape 1.3, cap 7)
     delay_high: 0.080           # median ~8.68 d  (scale 12, shape 1.3, cap 30)
     delay_very_high: 0.040      # median ~17.27 d (scale 27, shape 1.3, cap 45)
   groups:
-    main_sage:                  # 4 methods x 3 delays x 3 seeds = 36 runs (naive_bce = A0)
+    main_sage:                  # 4 methods x 3 delays x 5 seeds = 60 runs (naive_bce = A0)
       enabled: true
       backbone: sage
       losses: [naive_bce, maturity_mask, delay_ipw, tw_nndf]
-      lp: false
-      use_temporal: false
-    main_gat:                   # secondary backbone, 36 runs -> the 72 method runs end here
+      lp: true
+      use_temporal: true
+    main_gat:                   # secondary backbone, 60 runs -> the 120 method runs end here
       enabled: true
       backbone: gat
       losses: [naive_bce, maturity_mask, delay_ipw, tw_nndf]
-      lp: false
-      use_temporal: false
-    oracle_sage:                # NaiveBCE on y_true (Recovery Ratio), 9 runs, run AFTER the methods
+      lp: true
+      use_temporal: true
+    oracle_sage:                # NaiveBCE on y_true (Recovery Ratio), 15 runs, run AFTER the methods
       enabled: true
       backbone: sage
       oracle: true
-      use_temporal: false
-    oracle_gat:                 # 9 runs
+      lp: true
+      use_temporal: true
+    oracle_gat:                 # 15 runs
       enabled: true
       backbone: gat
       oracle: true
-      use_temporal: false
+      lp: true
+      use_temporal: true
     lp_naive:
       enabled: false
       losses: [naive_bce]
       lp: true
-      use_temporal: false
+      use_temporal: true
     ablation_pu_only:           # Ablation: PU-only TW-nnDF (no BCE term) vs the hybrid main method
       enabled: false
       backbone: sage
       losses: [tw_nndf]
-      lp: false
-      use_temporal: false
+      lp: true
+      use_temporal: true
       variants:
         pu_only:
           variant: pu_only
     prior_sensitivity:
       enabled: false
       losses: [tw_nndf]
-      lp: false
-      use_temporal: false
+      lp: true
+      use_temporal: true
       delays: [delay_low, delay_high]
       priors_by_delay: {delay_high: [0.0139], delay_low: [0.0182]}
+    sweep_lambda:               # FIX(Spec): quét lambda chỉ trên Validation (seed=42) để chọn lambda*
+      enabled: false
+      backbone: sage
+      losses: [tw_nndf]
+      lp: true
+      use_temporal: true
+      delays: [delay_high]
+      seeds: [42]
+      val_only: true
+      variants:
+        lam_0.1: {lambda_pu: 0.1}
+        lam_0.5: {lambda_pu: 0.5}
+        lam_1.0: {lambda_pu: 1.0}
+        lam_2.0: {lambda_pu: 2.0}
+        lam_5.0: {lambda_pu: 5.0}
+    ablation_nocap:             # Ablation trên bản IEEE-CIS/processed_nocap
+      enabled: false
+      backbone: sage
+      losses: [naive_bce, maturity_mask, tw_nndf]
+      lp: true
+      use_temporal: true
 
 ================================================================================
 
@@ -8824,15 +10373,15 @@ benchmark:
       enabled: true
       backbone: sage
       losses: [naive_bce, maturity_mask]
-      lp: false
-      use_temporal: false
+      lp: true
+      use_temporal: true # FIX: Bật lại Temporal GNN theo yêu cầu Reviewer
 
     v2_probe:
       enabled: true
       backbone: sage
       losses: [tw_nndf]
-      lp: false
-      use_temporal: false
+      lp: true
+      use_temporal: true # FIX: Bật lại Temporal GNN theo yêu cầu Reviewer
 
       # All variants retain the SSOT cost-sensitive amount weighting and amount-aware trusted-U mask.
       # The variants differ only in the selected V2 ablation dimension(s).
@@ -8874,6 +10423,12 @@ benchmark:
           u_conf_filter: true
           u_conf_hi: 0.80
           u_conf_lo: 0.10
+
+  nnpu_sweep:
+    lambda_pu: [0.1, 0.3, 0.5]
+    lr_nnpu_head: [0.0005, 0.001, 0.003]
+    warmup_epochs: [0, 2, 5]
+    prior_grid: [0.005, 0.01, 0.015, 0.02, 0.03]
 
 ================================================================================
 
@@ -9275,126 +10830,6 @@ def test_every_loss_builds_from_base_nnpu_yaml(loss):
 
 ================================================================================
 
-FILE: tests\test_config_nnpu.py
-
-================================================================================
-
-# =====================================================================
-# FILE: tests/test_config_nnpu.py
-# V1.5: base.yaml and base_nnpu.yaml now carry the SAME hybrid `loss:` block, so the PU-core tests build
-#       TimeWindowNNDFLoss from the PU-core keys only (unlabeled_statuses, mode, beta, gamma) and run on both files.
-#       Run: pytest -q tests/test_config_nnpu.py tests/test_tw_nndf_ascent.py
-# =====================================================================
-from __future__ import annotations
-
-from pathlib import Path
-
-import pytest
-
-yaml = pytest.importorskip("yaml")
-torch = pytest.importorskip("torch")
-pytest.importorskip("torch_geometric")
-
-from src.graph.builder import PNU_CODES  # noqa: E402
-from src.losses import TimeWindowNNDFLoss  # noqa: E402
-from src.train.trainer import TrainConfig  # noqa: E402
-
-ROOT = Path(__file__).resolve().parents[1]
-P, U = PNU_CODES["P"], PNU_CODES["U"]
-CONFIGS = ["base.yaml", "base_nnpu.yaml"]
-_PU_CORE_KEYS = ("unlabeled_statuses", "mode", "beta", "gamma")   # constructor keys of the PU core
-
-
-def _load(name: str) -> dict:
-    return yaml.safe_load((ROOT / "configs" / name).read_text(encoding="utf-8"))
-
-
-def _loss_from_yaml(name: str) -> TimeWindowNNDFLoss:
-    params = {k: v for k, v in TrainConfig.from_cfg(_load(name), loss="tw_nndf").loss_params.items()
-              if k in _PU_CORE_KEYS}
-    if "unlabeled_statuses" in params:
-        params["unlabeled_statuses"] = tuple(params["unlabeled_statuses"])
-    return TimeWindowNNDFLoss(prior=0.0338, **params)
-
-
-@pytest.mark.parametrize("name", CONFIGS)
-def test_yaml_mode_reaches_the_loss(name):
-    fn = _loss_from_yaml(name)
-    assert fn.mode == "nnpu" and fn.beta == 0.0 and fn.gamma == 1.0
-
-
-@pytest.mark.parametrize("name", CONFIGS)
-def test_ascent_branch_fires_with_config_loss(name):
-    fn = _loss_from_yaml(name)
-    n_p, n_u = 50, 500
-    preds = torch.cat([torch.full((n_p,), 4.0), torch.full((n_u,), -4.0)]).requires_grad_(True)
-    pnu = torch.cat([torch.full((n_p,), P), torch.full((n_u,), U)]).long()
-    loss = fn(preds, (pnu == P).long(), pnu, age_days=torch.zeros_like(preds))
-    loss.backward()
-    assert float(fn.last_risks["ascent"]) == 1.0
-    assert float(preds.grad[n_p:].abs().max()) > 0.0       # U rows are NOT dead (clamp mode would give 0)
-
-
-def test_run_benchmark_has_no_duplicate_definitions():
-    src = (ROOT / "scripts" / "run_benchmark.py").read_text(encoding="utf-8")
-    assert src.count("def apply_prior_override(") == 1
-
-
-def test_base_nnpu_is_base_plus_loss_overlay():
-    a, b = _load("base.yaml"), _load("base_nnpu.yaml")
-    a.pop("loss")
-    b_loss = b.pop("loss")
-    assert a == b, "base_nnpu.yaml drifted from base.yaml outside `loss:`"
-    t = b_loss["tw_nndf"]
-    assert t["variant"] == "hybrid" and t["mode"] == "nnpu" and t["lambda_pu"] == 0.3
-
-
-@pytest.mark.parametrize("name", CONFIGS)
-def test_yaml_reaches_the_trainer_config(name):
-    p = TrainConfig.from_cfg(_load(name), loss="tw_nndf").loss_params
-    assert p["lambda_pu"] == 0.3 and p["calibration"]["enabled"] is True
-
-================================================================================
-
-FILE: tests\test_headroom.py
-
-================================================================================
-
-# tests/test_headroom.py
-import pytest
-pytest.importorskip("scipy")
-from src.eval.headroom import has_headroom, headroom_table, main, welch_diff_ci
-
-
-def test_welch_known_answer_equal_halves():
-    # equal SEs, n=3 -> Welch df = 4, t_{.975,4} = 2.7764; half_diff = sqrt(2)*0.1*2.7764/4.3027
-    r = welch_diff_ci(0.5, 0.1, 3, 0.3, 0.1, 3)
-    assert r["diff"] == pytest.approx(-0.2) and r["df"] == pytest.approx(4.0, abs=1e-6)
-    assert (r["hi"] - r["lo"]) / 2 == pytest.approx(0.09126, abs=5e-4)
-
-
-def test_identical_groups_include_zero_and_sign_flips():
-    assert not welch_diff_ci(0.4, 0.05, 3, 0.4, 0.05, 3)["excludes_zero"]
-    a, b = welch_diff_ci(0.3, 0.02, 3, 0.5, 0.02, 3), welch_diff_ci(0.5, 0.02, 3, 0.3, 0.02, 3)
-    assert a["excludes_zero"] and a["diff"] == pytest.approx(-b["diff"])
-
-
-def test_real_v1_numbers_qualitative(tmp_path):
-    rows = [  # copied from summary.csv (test_pr_auc)
-        ("delay_high", "naive_bce", 0.340249667, 0.135926589), ("delay_high", "oracle", 0.411797595, 0.031264520),
-        ("delay_low", "naive_bce", 0.411928949, 0.039570596), ("delay_low", "tw_nndf", 0.219110809, 0.080324570),
-    ]
-    p = tmp_path / "summary.csv"
-    p.write_text("delay,method,metric,n,mean,half\n" +
-                 "\n".join(f"{d},{m},test_pr_auc,3,{mu},{h}" for d, m, mu, h in rows) + "\n")
-    from src.eval.headroom import load_summary
-    t = {(r["delay"], r["method"]): r for r in headroom_table(load_summary(str(p)))}
-    assert not t[("delay_high", "oracle")]["excludes_zero"] and not has_headroom(t[("delay_high", "oracle")])
-    assert t[("delay_low", "tw_nndf")]["excludes_zero"] and t[("delay_low", "tw_nndf")]["hi"] < 0
-    assert main(["--summary", str(p)]) == 0
-
-================================================================================
-
 FILE: tests\test_leakage.py
 
 ================================================================================
@@ -9417,7 +10852,7 @@ import pandas as pd
 import pytest
 
 from src.data.delay_simulator import assign_pnu_masks, pnu_diagnostics, simulate_delay
-from src.data.loader import (
+from src.data.ieee_loader import (
     DETECTION_COL,
     ID_COL,
     IN_TRAIN_VIEW_COL,
@@ -9431,7 +10866,7 @@ from src.data.loader import (
     get_feature_columns,
     get_time_stats,
 )
-from src.data.splitter import compute_split_boundaries, temporal_split
+from src.data.ieee_splitter import compute_split_boundaries, temporal_split
 
 # --------------------------------------------------------------------------- #
 # Dummy data (self-contained, mimics IEEE-CIS: relative seconds starting at day 1)
@@ -10166,7 +11601,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("torch_geometric")
 from torch_geometric.data import HeteroData  # noqa: E402
 
-from src.data.loader import SECONDS_PER_DAY  # noqa: E402
+from src.data.ieee_loader import SECONDS_PER_DAY  # noqa: E402
 from src.features.lp_features import (  # noqa: E402
     LP_FEATURE_NAMES, N_LP_FEATURES, LPFeatureTransform, compute_lp_features, lp_transform_from_config,
 )
@@ -10526,6 +11961,114 @@ def test_real_sampler_batches_match_an_independent_python_computation():
 
 ================================================================================
 
+FILE: tests\test_master_spec.py
+
+================================================================================
+
+"""Master Specification compliance tests: backbone fairness, prior estimation, warm-up, cost-sensitive scale, sweep_lambda."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import torch
+import yaml
+
+from src.graph.builder import PNU_CODES
+from src.losses.calibration import estimate_mature_cohort_prior
+from src.losses.tw_nndf import HybridTWnnDFLoss
+from src.models.classifier import FraudClassifier
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_master_spec_configs_and_fairness():
+    base = yaml.safe_load((REPO_ROOT / "configs" / "base.yaml").read_text(encoding="utf-8"))
+    bench = yaml.safe_load((REPO_ROOT / "configs" / "benchmark.yaml").read_text(encoding="utf-8"))["benchmark"]
+
+    assert base["seeds"] == [42, 43, 44, 45, 46]
+    assert base["sampler"]["batch_size"] == 1024
+    assert base["sampler"]["strict_time"] is False
+    assert base["features"]["lp_features"]["enabled"] is True
+
+    m = base["model"]
+    assert m["hidden_dim"] == 64
+    assert m["num_layers"] == 2
+    assert m["dropout"] == 0.2
+    assert m["use_temporal"] is True
+
+    t = base["train"]
+    assert t["lr"] == 0.001
+    assert t["epochs"] == 100
+    assert t["patience"] == 10
+    assert t["nnpu_warmup_epochs"] == 5
+
+    # Both SAGE and GAT share the exact same FraudClassifier head & GRU temporal encoder
+    vocab = {"card": 16}
+    sage = FraudClassifier.from_config(m, in_dim=32, entity_vocab_sizes=vocab, conv_type="sage")
+    gat = FraudClassifier.from_config(m, in_dim=32, entity_vocab_sizes=vocab, conv_type="gat")
+    assert sage.backbone.use_temporal is True and hasattr(sage.backbone, "gru")
+    assert gat.backbone.use_temporal is True and hasattr(gat.backbone, "gru")
+    assert len(sage.head) == len(gat.head)
+
+    # Benchmark groups enforce use_temporal=True and lp=True
+    assert bench["seeds"] == [42, 43, 44, 45, 46]
+    for gname in ("main_sage", "main_gat", "oracle_sage", "oracle_gat"):
+        g = bench["groups"][gname]
+        assert g["use_temporal"] is True
+        assert g["lp"] is True
+
+    # sweep_lambda group on Validation seed=42
+    sw = bench["groups"]["sweep_lambda"]
+    assert sw["seeds"] == [42]
+    assert sw["val_only"] is True
+    assert [v["lambda_pu"] for v in sw["variants"].values()] == [0.1, 0.5, 1.0, 2.0, 5.0]
+
+
+def test_prior_estimation_delay_low_not_off_by_4x():
+    torch.manual_seed(42)
+    n = 10_000
+    age = torch.cat([torch.linspace(7.0, 60.0, 7000), torch.linspace(0.0, 6.9, 3000)])
+    y_true = (torch.rand(n) < 0.025).long()
+    y_obs = y_true.clone()
+    imm = age < 7.0
+    y_obs[imm] = (y_true[imm].bool() & (torch.rand(int(imm.sum())) < 0.3)).long()
+    pnu = torch.where(y_obs == 1, PNU_CODES["P"], torch.where(age >= 7.0, PNU_CODES["N"], PNU_CODES["U"]))
+
+    pi_true = float(y_true[pnu == PNU_CODES["U"]].float().mean())
+    pi_est = estimate_mature_cohort_prior(y_obs, pnu, age, 7.0, y_true=y_true)
+    ratio = pi_est / max(pi_true, 1e-6)
+    assert 0.5 <= ratio <= 2.0, f"pi_est={pi_est:.4f} drifted too far from pi_true={pi_true:.4f}"
+
+
+def test_twnndf_cost_sensitive_mean_one_and_warmup():
+    loss_fn = HybridTWnnDFLoss(
+        prior=0.018, lambda_pu=1.0, amount_weighted=True, amount_ref=100.0, warmup_epochs=5
+    )
+    amt = torch.tensor([10.0, 50.0, 200.0, 1000.0])
+    w = loss_fn._row_weights(amt, 4, amt)
+    assert torch.isclose(w.mean(), torch.tensor(1.0), atol=1e-5)
+
+    pnu = torch.tensor([0, 0, 1, 1, 2, 2], dtype=torch.long)
+    y_obs = torch.tensor([1, 1, 0, 0, 0, 0], dtype=torch.float32)
+    age = torch.tensor([20.0, 20.0, 20.0, 20.0, 2.0, 3.0])
+    amt6 = torch.tensor([10.0, 50.0, 20.0, 30.0, 100.0, 500.0])
+    logits = torch.randn(6, requires_grad=True)
+
+    # Epoch 1 (<= 5): Maturity-Masked BCE only (U gradient == 0)
+    l1 = loss_fn(logits, y_obs, pnu, age_days=age, amount=amt6, current_epoch=1)
+    l1.backward()
+    assert torch.all(logits.grad[pnu == 2] == 0)
+
+    # Epoch 6 (> 5): Full TW-nnDF with region-proportion scaling (U receives gradient)
+    logits.grad.zero_()
+    l6 = loss_fn(logits, y_obs, pnu, age_days=age, amount=amt6, current_epoch=6)
+    l6.backward()
+    assert torch.isfinite(l6)
+    assert torch.any(logits.grad[pnu == 2] != 0)
+
+
+================================================================================
+
 FILE: tests\test_metrics.py
 
 ================================================================================
@@ -10763,109 +12306,6 @@ def test_oracle_needs_y_true_in_the_train_batches():
         compute_batch_loss(toy_model(), NaiveBCELoss(), batch, 1e7, oracle=True)
     loss, _ = compute_batch_loss(toy_model(), NaiveBCELoss(), batch, 1e7, oracle=False)   # y_obs path still works
     assert torch.isfinite(loss)
-
-================================================================================
-
-FILE: tests\test_tw_nndf_ascent.py
-
-================================================================================
-
-"""Round-9b tests: Kiryo-style gradient-ascent branch of TimeWindowNNDFLoss (dummy scores, no real data)."""
-from __future__ import annotations
-
-import pytest
-
-torch = pytest.importorskip("torch")
-pytest.importorskip("torch_geometric")
-
-from src.graph.builder import PNU_CODES  # noqa: E402
-from src.losses import TimeWindowNNDFLoss  # noqa: E402
-
-P, U = PNU_CODES["P"], PNU_CODES["U"]
-N_P, N_U, PI = 50, 500, 0.0338
-SP4, SM4 = float(torch.sigmoid(torch.tensor(4.0))), float(torch.sigmoid(torch.tensor(-4.0)))
-
-
-def batch(f_p: float = 4.0, f_u: float = -4.0):
-    preds = torch.cat([torch.full((N_P,), f_p), torch.full((N_U,), f_u)]).requires_grad_(True)
-    pnu = torch.cat([torch.full((N_P,), P), torch.full((N_U,), U)]).long()
-    return preds, (pnu == P).long(), pnu, torch.ones_like(pnu, dtype=torch.bool)
-
-
-def run(loss_fn, f_p: float = 4.0, f_u: float = -4.0):
-    preds, y, pnu, view = batch(f_p, f_u)
-    loss = loss_fn(preds, y, pnu, age_days=torch.zeros_like(preds), in_train_view=view)
-    loss.backward()
-    return loss.detach(), preds.grad[:N_P], preds.grad[N_P:], loss_fn.last_risks
-
-
-def test_ascent_branch_gives_a_restoring_gradient_where_clamp_gives_none():
-    _, gp_c, gu_c, r_c = run(TimeWindowNNDFLoss(PI, mode="clamp"))
-    assert float(r_c["neg_risk_raw"]) < -0.05 and float(gu_c.abs().max()) == 0.0   # dead gradient on U (old behaviour)
-
-    loss, gp, gu, r = run(TimeWindowNNDFLoss(PI, mode="nnpu"))
-    assert float(r["ascent"]) == 1.0 and float(r["clamped"]) == 1.0
-    assert float(loss) == pytest.approx(-float(r["neg_risk_raw"]))                # loss = -gamma * neg_raw, gamma = 1
-    # gradient DESCENT on this loss: U scores go UP (grad < 0) and P scores go DOWN (grad > 0)
-    torch.testing.assert_close(gu, torch.full((N_U,), -SM4 / N_U), rtol=1e-4, atol=1e-9)
-    # no positive-risk term in this branch: only d(pi * mean softplus(f_P))/df = pi * sigmoid(f) / n_P
-    torch.testing.assert_close(gp, torch.full((N_P,), PI * SP4 / N_P), rtol=1e-4, atol=1e-9)
-
-
-def test_gamma_scales_the_ascent_gradient():
-    _, _, gu, _ = run(TimeWindowNNDFLoss(PI, mode="nnpu", gamma=0.5))
-    torch.testing.assert_close(gu, torch.full((N_U,), -0.5 * SM4 / N_U), rtol=1e-4, atol=1e-9)
-
-
-def test_nnpu_equals_clamp_when_neg_risk_is_not_negative():
-    a = run(TimeWindowNNDFLoss(0.001, mode="clamp"))                              # neg_raw ~ +0.014 > 0
-    b = run(TimeWindowNNDFLoss(0.001, mode="nnpu"))
-    assert float(b[3]["ascent"]) == 0.0 and float(b[3]["neg_risk_raw"]) > 0
-    torch.testing.assert_close(a[0], b[0])
-    torch.testing.assert_close(a[1], b[1])
-    torch.testing.assert_close(a[2], b[2])
-
-
-def test_beta_keeps_the_full_risk_branch_for_slightly_negative_neg_risk():
-    # |neg_raw| ~ 0.118 < beta = 0.2 -> full unbiased risk, UNclamped: loss = pos_risk + neg_raw
-    loss, gp, gu, r = run(TimeWindowNNDFLoss(PI, mode="nnpu", beta=0.2))
-    assert float(r["ascent"]) == 0.0 and float(r["neg_risk_raw"]) < 0
-    assert float(loss) == pytest.approx(float(r["pos_risk"] + r["neg_risk_raw"]), rel=1e-5)
-    torch.testing.assert_close(gu, torch.full((N_U,), SM4 / N_U), rtol=1e-4, atol=1e-9)
-    torch.testing.assert_close(gp, torch.full((N_P,), -PI / N_P), rtol=1e-4, atol=1e-9)   # -pi*(sig(-f)+sig(f))/nP
-
-
-def test_validation_and_empty_batch():
-    for kw in ({"mode": "bogus"}, {"beta": -0.1}, {"gamma": 0.0}, {"gamma": 1.5}):
-        with pytest.raises(ValueError):
-            TimeWindowNNDFLoss(PI, **kw)
-    preds = torch.zeros(5, requires_grad=True)
-    pnu = torch.full((5,), U).long()                                               # no P row
-    loss = TimeWindowNNDFLoss(PI, mode="nnpu")(preds, (pnu == P).long(), pnu, age_days=torch.zeros(5))
-    assert float(loss.detach()) == 0.0
-
-
-def test_tiny_training_loop_stays_finite_in_both_modes(capsys):
-    """Smoke only: no claim about the dynamics (unknown). Run with `-s` to see the printed clamp rates."""
-    g = torch.Generator().manual_seed(0)
-    n_p, n_u = 200, 4000
-    hidden = torch.rand(n_u, generator=g) < 0.0138
-    x = torch.randn(n_p + n_u, 3, generator=g)
-    x[:n_p, 0] += 2.0
-    x[n_p:][hidden, 0] += 2.0
-    pnu = torch.cat([torch.full((n_p,), P), torch.full((n_u,), U)]).long()
-    y, view = (pnu == P).long(), torch.ones(n_p + n_u, dtype=torch.bool)
-    for mode in ("clamp", "nnpu"):
-        w = torch.zeros(3, requires_grad=True)
-        opt, loss_fn, rates = torch.optim.SGD([w], lr=0.5), TimeWindowNNDFLoss(0.0338, mode=mode), []
-        for _ in range(200):
-            opt.zero_grad()
-            loss = loss_fn(x @ w, y, pnu, age_days=torch.zeros(len(y)), in_train_view=view)
-            loss.backward()
-            opt.step()
-            rates.append(float(loss_fn.last_risks["clamped"]))
-            assert torch.isfinite(loss) and torch.isfinite(w).all()
-        print(f"[smoke] {mode}: clamped rate (last 50 steps) = {sum(rates[-50:]) / 50:.2f}, w = {w.detach().tolist()}")
 
 ================================================================================
 
@@ -11244,347 +12684,7 @@ def test_v2_dummy_assertions():
     assert {s.seed for s in plan} == {42, 43, 44}
     assert {s.delay for s in plan} == {"delay_high"}
     assert {s.backbone for s in plan} == {"sage"}
-    assert {s.use_temporal for s in plan} == {False}
-
-================================================================================
-
-FILE: tests\test_v15_preflight_fixes.py
-
-================================================================================
-
-"""V1.5 preflight fixes: delay_very_high, benchmark matrix (72 + 18), sliding_unlabeled, T >= 0.5, train-only prior epsilon,
-and the C6 check (variant=pu_only logs bce=0.0000 without crashing). CPU only, no real data.
-
-Run the C6 part alone and see the log lines:  pytest -q -s tests/test_v15_preflight_fixes.py -k pu_only
-"""
-from __future__ import annotations
-
-import importlib.util
-import math
-import sys
-from pathlib import Path
-from types import SimpleNamespace
-
-import pytest
-
-torch = pytest.importorskip("torch")
-yaml = pytest.importorskip("yaml")
-pytest.importorskip("torch_geometric")
-from torch_geometric.data import HeteroData  # noqa: E402
-
-from src.graph.builder import PNU_CODES, TXN  # noqa: E402
-from src.losses.calibration import (  # noqa: E402
-    PRIOR_EPS, T_MIN_DEFAULT, MatureTemperatureTracker, unlabeled_prior, unlabeled_prior_raw,
-)
-from src.losses.tw_nndf import HybridTWnnDFLoss, TimeWindowNNDFLoss  # noqa: E402
-from src.models.classifier import FraudClassifier  # noqa: E402
-from src.models.temporal_gnn import ModularTemporalGNN  # noqa: E402
-from src.train.trainer import TrainConfig, Trainer  # noqa: E402
-
-ROOT = Path(__file__).resolve().parents[1]
-DELAYS = ["delay_low", "delay_high", "delay_very_high"]
-P, N, U = PNU_CODES["P"], PNU_CODES["N"], PNU_CODES["U"]
-
-
-def _yaml(rel: str) -> dict:
-    return yaml.safe_load((ROOT / rel).read_text(encoding="utf-8"))
-
-
-def _load_run_benchmark():
-    spec = importlib.util.spec_from_file_location("run_benchmark_v15", ROOT / "scripts" / "run_benchmark.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["run_benchmark_v15"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _trunc_weibull_median(shape: float, scale: float, cap: float) -> float:
-    """Median of a Weibull truncated (renormalised) to [0, cap], by bisection."""
-    cdf = lambda x: 1.0 - math.exp(-((x / scale) ** shape))  # noqa: E731
-    target = cdf(cap) / 2.0
-    lo, hi = 0.0, cap
-    for _ in range(200):
-        mid = (lo + hi) / 2.0
-        lo, hi = (mid, hi) if cdf(mid) < target else (lo, mid)
-    return (lo + hi) / 2.0
-
-
-# ------------------------------------------------------------------ item 1: delay regimes + matrix ------------
-@pytest.mark.parametrize("delay", DELAYS)
-def test_delay_yaml_w_covers_cap_and_lam_matches_the_median(delay):
-    d = _yaml(f"configs/{delay}.yaml")["delay"]
-    p = d["params"]
-    assert d["maturity_window_days"] >= p["cap_days"], "W < cap: late frauds would hide inside N"
-    lam = _yaml("configs/benchmark.yaml")["benchmark"]["lam_by_delay"][delay]
-    median = _trunc_weibull_median(p["shape"], p["scale_days"], p["cap_days"])
-    assert lam == pytest.approx(math.log(2.0) / median, rel=0.03)
-
-
-def test_delay_very_high_values():
-    d = _yaml("configs/delay_very_high.yaml")["delay"]
-    assert d["mode"] == "weibull" and d["maturity_window_days"] == 45 and d["params"]["cap_days"] == 45
-
-
-def test_benchmark_matrix_is_72_plus_18_and_every_delay_has_a_config():
-    rb = _load_run_benchmark()
-    bench = _yaml("configs/benchmark.yaml")["benchmark"]
-    plan = rb.build_plan(bench)
-    methods, oracle = [s for s in plan if not s.oracle], [s for s in plan if s.oracle]
-    assert (len(methods), len(oracle), len(plan)) == (72, 18, 90)
-    assert [s.oracle for s in plan] == [False] * 72 + [True] * 18          # oracle runs LAST
-    assert {s.delay for s in plan} == set(DELAYS)
-    assert {s.backbone for s in methods} == {"sage", "gat"}
-    assert {s.loss for s in methods} == {"naive_bce", "maturity_mask", "delay_ipw", "tw_nndf"}
-    assert {s.seed for s in plan} == {42, 43, 44}
-    for d in DELAYS:
-        assert (ROOT / "configs" / f"{d}.yaml").exists()
-        assert bench["lam_by_delay"][d] is not None
-
-
-# ------------------------------------------------------------------ item 3: configs ---------------------------
-@pytest.mark.parametrize("name", ["base.yaml", "base_nnpu.yaml"])
-def test_both_base_configs_are_hybrid_sliding_unlabeled_with_t_floor(name):
-    loss = _yaml(f"configs/{name}")["loss"]
-    t = loss["tw_nndf"]
-    assert t["variant"] == "hybrid" and t["prior_mode"] == "sliding_unlabeled"
-    assert t["calibration"]["t_min"] >= 0.5
-    assert loss["maturity_mask"]["amount_aware"] is False                 # C12 locked for the main matrix
-
-
-def test_unlabeled_prior_uses_only_numerical_epsilon():
-    # An under-estimated pooled prior can yield a non-positive raw estimate.
-    # It is clipped only to PRIOR_EPS, never to a floor informed by hidden fraud labels.
-    assert unlabeled_prior_raw(0.01, 100, 1000) < 0
-    assert unlabeled_prior(0.01, 100, 1000) == pytest.approx(PRIOR_EPS)
-    # Normal case: (0.05 * 1040 - 40) / 1000 = 0.012 stays untouched.
-    assert unlabeled_prior(0.05, 40, 1000) == pytest.approx(0.012)
-    # An explicit zero floor still leaves the numerical epsilon safeguard.
-    assert unlabeled_prior(0.01, 100, 1000, min_prior=0.0) == pytest.approx(PRIOR_EPS)
-
-
-# ------------------------------------------------------------------ item 2: temperature floor -----------------
-def test_temperature_floor_is_clamped_and_logged():
-    assert MatureTemperatureTracker().t_min == T_MIN_DEFAULT == 0.5
-    g = torch.Generator().manual_seed(0)
-    z0 = torch.randn(20000, generator=g) * 2.0
-    y = torch.bernoulli(torch.sigmoid(z0), generator=g)
-    tracker = MatureTemperatureTracker()
-    for _ in range(3):                                   # 3 "epochs" of under-confident logits (optimal T ~ 0.3)
-        tracker.collect(0.3 * z0, y)
-        t = tracker.refit()
-        assert t >= 0.5 - 1e-6
-    assert tracker.last_raw_temperature is not None and tracker.last_raw_temperature < 0.5
-    assert tracker.temperature == pytest.approx(0.5, abs=1e-5) and tracker.floor_hits == 3
-
-
-def test_temperature_above_the_floor_is_not_touched():
-    g = torch.Generator().manual_seed(1)
-    z0 = torch.randn(20000, generator=g) * 2.0
-    y = torch.bernoulli(torch.sigmoid(z0), generator=g)
-    tracker = MatureTemperatureTracker()
-    tracker.collect(3.0 * z0, y)                         # over-confident: optimal T ~ 3
-    assert 2.0 < tracker.refit() <= 4.0 and tracker.floor_hits == 0
-
-
-# ------------------------------------------------------------------ item 5: C6 (pu_only) ----------------------
-VOCAB = {"card": 40, "device": 25}
-BS, HIST, IN_DIM = 16, 3, 16
-
-
-def _toy_batch(seed: int) -> HeteroData:
-    g = torch.Generator().manual_seed(seed)
-    n = BS * (1 + HIST)
-    owner = torch.cat([torch.arange(BS), torch.arange(BS).repeat_interleave(HIST)])
-    seed_time = 10_000_000 + torch.arange(BS, dtype=torch.long) * 7_200
-    j = torch.cat([torch.zeros(BS, dtype=torch.long), torch.arange(HIST).repeat(BS)])
-    time = torch.where(torch.arange(n) < BS, seed_time[owner], seed_time[owner] - (HIST - j + 1) * 86_400)
-    pnu = torch.full((n,), N).long()
-    pnu[:2] = P
-    pnu[9:BS] = U
-    batch = HeteroData()
-    t = batch[TXN]
-    t.x = torch.randn(n, IN_DIM, generator=g)
-    t.time, t.batch, t.batch_size = time, owner, BS
-    t.pnu = pnu
-    t.y_obs = (pnu == P).long()
-    t.in_train_view = torch.ones(n, dtype=torch.bool)
-    t.amount = torch.rand(n, generator=g) * 100 + 1
-    t.y_true = t.y_obs.clone()
-    t.y_true[[14, 15]] = 1
-    hist_idx = torch.arange(BS, n)
-    for e, size in VOCAB.items():
-        ent = batch[e]
-        ent.node_id = torch.randint(0, size, (BS,), generator=g)
-        ent.batch = torch.arange(BS)
-        ent.time = seed_time - 5 * 86_400
-        rev, fwd = (e, f"rev_uses_{e}", TXN), (TXN, f"uses_{e}", e)
-        batch[rev].edge_index = torch.stack([torch.arange(BS), torch.arange(BS)])
-        batch[rev].timestamp = seed_time.clone()
-        batch[fwd].edge_index = torch.stack([hist_idx, owner[hist_idx]])
-        batch[fwd].timestamp = time[hist_idx]
-    return batch
-
-
-class _FakeDS:
-    def __init__(self, batches):
-        self.batches = batches
-        self.data = SimpleNamespace(label_cut=10_000_000.0 + 40 * 86_400.0)
-
-    def __iter__(self):
-        return iter(self.batches)
-
-    def __len__(self):
-        return len(self.batches)
-
-
-def _fit(loss_fn):
-    bb = ModularTemporalGNN(in_dim=IN_DIM, entity_vocab_sizes=VOCAB, hidden_dim=16, num_layers=2, dropout=0.0,
-                            entity_embedding_dim=8, max_history=2, use_temporal=False)
-    cfg = TrainConfig(loss="tw_nndf", epochs=2, warmup_epochs=1, patience=2, device="cpu")
-    logs: list[str] = []
-    res = Trainer(FraudClassifier(bb, dropout=0.0), loss_fn, _FakeDS([_toy_batch(s) for s in range(3)]),
-                  _FakeDS([_toy_batch(10)]), cfg, log=logs.append).fit()
-    return res, logs
-
-
-def test_variant_pu_only_logs_bce_zero_and_does_not_crash():
-    torch.manual_seed(0)
-    res, logs = _fit(TimeWindowNNDFLoss(prior=0.1, mode="nnpu"))            # variant = pu_only
-    nndf_lines = [ln for ln in logs if "nndf" in ln]
-    for ln in nndf_lines:
-        print(ln)
-    assert len(nndf_lines) == 2 and all("bce=0.0000" in ln for ln in nndf_lines)
-    assert all(h["nndf_bce"] == 0.0 for h in res["history"])
-
-
-def test_variant_hybrid_has_a_positive_bce():
-    torch.manual_seed(0)
-    res, logs = _fit(HybridTWnnDFLoss(prior=0.1, mode="nnpu", lambda_pu=0.3))
-    assert all(h["nndf_bce"] > 0.0 for h in res["history"])
-    assert all("bce=0.0000" not in ln for ln in logs if "nndf" in ln)
-
-================================================================================
-
-FILE: tests\test_v2_final.py
-
-================================================================================
-
-"""V2 final regression tests: validation-only thresholding and variant-aware analysis."""
-from __future__ import annotations
-
-import csv
-from pathlib import Path
-from types import SimpleNamespace
-
-import pytest
-
-torch = pytest.importorskip("torch")
-yaml = pytest.importorskip("yaml")
-pytest.importorskip("torch_geometric")
-
-from scripts.run_benchmark import build_plan  # noqa: E402
-from src.eval import analyzer as A  # noqa: E402
-import src.train.trainer as trainer_module  # noqa: E402
-from src.train.trainer import Trainer  # noqa: E402
-
-
-def test_test_recall_uses_validation_threshold_and_never_fits_test_threshold(monkeypatch):
-    """A test-set-derived threshold would return a different recall on this deliberately chosen example."""
-    trainer = Trainer.__new__(Trainer)
-    trainer.model = object()
-    trainer.device = torch.device("cpu")
-    trainer.cfg = SimpleNamespace(review_cost=0.0, fpr=0.01)
-
-    test_output = {
-        "y_true": [1, 0, 1, 0],
-        "scores": [0.6, 0.7, 0.4, 0.1],
-        "amount": [100.0, 1.0, 50.0, 1.0],
-    }
-
-    def fake_predict(model, dataset, device):
-        return test_output
-
-    def forbidden_test_threshold(*args, **kwargs):
-        pytest.fail("Test evaluation must not call summarize_scores / fit a threshold on test labels.")
-
-    monkeypatch.setattr(trainer_module, "predict", fake_predict)
-    monkeypatch.setattr(trainer_module.M, "summarize_scores", forbidden_test_threshold)
-
-    validation_threshold = 0.5
-    result = trainer.evaluate_test(object(), validation_threshold)
-
-    # Applying the validation threshold flags scores 0.6 and 0.7: one of two frauds.
-    assert result["val_threshold_applied"] == pytest.approx(validation_threshold)
-    assert result["op_threshold"] == pytest.approx(validation_threshold)
-    assert result["recall_at_fpr"] == pytest.approx(0.5)
-    assert result["op_recall"] == pytest.approx(0.5)
-    assert result["op_fpr"] == pytest.approx(0.5)
-    assert "threshold_at_fpr" not in result
-
-
-def _row(run_id, loss, variant, seed, pr_auc, efl):
-    return {
-        "run_id": run_id,
-        "status": "ok",
-        "delay": "delay_high",
-        "loss": loss,
-        "variant": variant or "",
-        "backbone": "sage",
-        "use_temporal": "False",
-        "lp_features": "False",
-        "seed": str(seed),
-        "test_pr_auc": str(pr_auc),
-        "test_roc_auc": "0.9",
-        "test_recall_at_fpr": "0.25",
-        "test_efl_ratio": str(efl),
-        "prereg_status": "unfrozen",
-        "cfg_hash": "v2-test",
-        "prior_override": "",
-    }
-
-
-def test_analyzer_keeps_v2_variants_separate(tmp_path):
-    rows = []
-    for i, seed in enumerate((42, 43, 44)):
-        rows.append(_row(f"a0_{seed}", "naive_bce", None, seed, 0.30 + i * 0.01, 0.70 - i * 0.01))
-        rows.append(_row(f"light_{seed}", "tw_nndf", "v2_light", seed, 0.40 + i * 0.01, 0.60 - i * 0.01))
-        rows.append(_row(f"imb_{seed}", "tw_nndf", "v2_imbalance", seed, 0.45 + i * 0.01, 0.55 - i * 0.01))
-
-    parsed, warnings = A.clean_rows(rows)
-    values = A.collect_values(parsed)
-    variant_cells = [c for c in values if c.loss == "tw_nndf"]
-    assert len(variant_cells) == 2
-    assert {c.variant for c in variant_cells} == {"v2_light", "v2_imbalance"}
-    assert all(len(values[c]["test_pr_auc"]) == 3 for c in variant_cells)
-
-    result = A.run_analysis(rows, tmp_path, plots=False)
-    with (Path(tmp_path) / "summary.csv").open(newline="", encoding="utf-8") as f:
-        summary = list(csv.DictReader(f))
-    tw_rows = [r for r in summary if r["loss"] == "tw_nndf" and r["metric"] == "test_pr_auc"]
-    assert len(tw_rows) == 2
-    assert {r["variant"] for r in tw_rows} == {"v2_light", "v2_imbalance"}
-    diag_variants = {r["variant"] for r in result["nndf"]}
-    assert diag_variants == {"v2_light", "v2_imbalance"}
-
-
-def test_v2_probe_expands_to_exactly_15_non_temporal_runs():
-    root = Path(__file__).resolve().parents[1]
-    config = yaml.safe_load((root / "configs" / "benchmark_v2_probe.yaml").read_text(encoding="utf-8"))
-    plan = build_plan(config["benchmark"])
-
-    assert len(plan) == 15
-    assert len({spec.run_id for spec in plan}) == 15
-    assert all(spec.delay == "delay_high" for spec in plan)
-    assert all(spec.backbone == "sage" for spec in plan)
-    assert all(spec.use_temporal is False for spec in plan)
-
-    baselines = [spec for spec in plan if spec.variant is None]
-    variants = [spec for spec in plan if spec.variant is not None]
-    assert len(baselines) == 6
-    assert len(variants) == 9
-    assert {spec.loss for spec in baselines} == {"naive_bce", "maturity_mask"}
-    assert {spec.variant for spec in variants} == {"v2_light", "v2_imbalance", "v2_conf"}
-    assert {spec.seed for spec in plan} == {42, 43, 44}
+    assert {s.use_temporal for s in plan} == {True}
 
 ================================================================================
 

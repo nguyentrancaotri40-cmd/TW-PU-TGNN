@@ -273,7 +273,7 @@ def test_forward_then_four_losses_smoke(conv):
 def test_hybrid_tw_nndf_clamp_mode_zero_u_grad_and_u_invariant_output():
     preds, y, pnu, age = _clamped_rows()
     amt = torch.full_like(preds, 10.0)
-    fn = HybridTWnnDFLoss(prior=0.035, mode="clamp", lambda_pu=0.3)
+    fn = HybridTWnnDFLoss(prior=0.035, mode="clamp", lambda_pu=0.3, maturity_window_days=7.0, use_age_aware=False)
     _, grad = logits_grad(fn, preds, y, pnu, age_days=age, amount=amt)
     assert float(fn.last_risks["neg_risk_raw"]) < 0, "test setup is vacuous: clamp is not active"
     assert float(fn.last_risks["clamped"]) == 1.0
@@ -286,7 +286,7 @@ def test_hybrid_tw_nndf_clamp_mode_zero_u_grad_and_u_invariant_output():
 def test_hybrid_tw_nndf_nnpu_ascent_and_trusted_u_gradients():
     preds, y, pnu, age = _clamped_rows()
     amt = torch.full_like(preds, 10.0)
-    fn_ascent = HybridTWnnDFLoss(prior=0.035, mode="nnpu", lambda_pu=0.3)
+    fn_ascent = HybridTWnnDFLoss(prior=0.035, mode="nnpu", lambda_pu=0.3, maturity_window_days=7.0, use_age_aware=False)
     _, grad_ascent = logits_grad(fn_ascent, preds, y, pnu, age_days=age, amount=amt)
     assert float(fn_ascent.last_risks["ascent"]) == 1.0
     assert_nonzero_grad_on_status(grad_ascent, pnu, U, "hybrid_tw_nndf[nnpu_ascent]")
@@ -303,6 +303,8 @@ def test_hybrid_tw_nndf_nnpu_ascent_and_trusted_u_gradients():
         lambda_pu=0.3,
         amount_threshold=100.0,
         amount_min_age_days=10.0,
+        maturity_window_days=7.0,
+        use_age_aware=False,
     )
     _, grad_trusted = logits_grad(fn_trusted, preds, y, pnu, age_days=age_trusted, amount=amt_trusted)
     assert bool((grad_trusted[u_idx[:2]] != 0).all())

@@ -92,7 +92,7 @@ train:
   lr: 0.001
   weight_decay: 0.00001
   epochs: 100            # FIX(Spec): epochs=100
-  patience: 10           # FIX(Spec): patience=10
+  patience: 15           # Fairness lock: patience=15 for all methods
   warmup_epochs: 1
   nnpu_warmup_epochs: 5  # FIX(Spec): 5 epochs đầu train Maturity-Masked BCE, epoch 6+ switch sang TW-nnDF
   min_delta: 0.0
@@ -111,7 +111,8 @@ loss:
     amount_quantile: 0.95
     amount_min_age_days: null    # null -> W/2
   tw_nndf:
-    variant: hybrid              # Maturity-Masked BCE + Cost-Sensitive nnPU (pu_only = ablation)
+    variant: hybrid              # Maturity-Masked BCE + AgeAwarePU (pu_only = ablation)
+    use_age_aware: true
     unlabeled_statuses: [U]
     mode: nnpu
     beta: 0.0
