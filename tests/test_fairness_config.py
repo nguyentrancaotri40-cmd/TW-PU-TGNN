@@ -1,4 +1,4 @@
-"""Fairness configuration tests: uniform LR, patience=15, and epoch-1 checkpointing."""
+"""Fairness configuration tests: uniform LR, patience=10, nnpu_warmup_epochs=0, and epoch-1 checkpointing."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -14,16 +14,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 def test_base_config_fairness_lr_and_patience() -> None:
     cfg = load_config(REPO_ROOT / "configs" / "base.yaml")
     assert float(cfg["train"]["lr"]) == pytest.approx(1e-3)
-    assert int(cfg["train"]["patience"]) == 15
+    assert int(cfg["train"]["patience"]) == 10
+    assert int(cfg["train"]["nnpu_warmup_epochs"]) == 0
 
     for loss_name in LOSS_NAMES:
         tcfg = TrainConfig.from_cfg(cfg, loss=loss_name)
         assert tcfg.lr == pytest.approx(1e-3)
-        assert tcfg.patience == 15
+        assert tcfg.patience == 10
+        assert tcfg.nnpu_warmup_epochs == 0
 
     oracle_cfg = TrainConfig.from_cfg(cfg, loss="naive_bce", oracle=True)
     assert oracle_cfg.lr == pytest.approx(1e-3)
-    assert oracle_cfg.patience == 15
+    assert oracle_cfg.patience == 10
 
 
 def test_no_post_warmup_lr_scale_in_trainer() -> None:
@@ -32,7 +34,7 @@ def test_no_post_warmup_lr_scale_in_trainer() -> None:
 
 
 def test_early_stopper_checkpoints_from_epoch_one() -> None:
-    stopper = EarlyStopper(patience=15, min_delta=0.0, start_epoch=1, ignore_before_start=False)
+    stopper = EarlyStopper(patience=10, min_delta=0.0, start_epoch=1, ignore_before_start=False)
     assert stopper.update(0.50, epoch=1) is True
     assert stopper.best_epoch == 1
     assert stopper.update(0.45, epoch=2) is False

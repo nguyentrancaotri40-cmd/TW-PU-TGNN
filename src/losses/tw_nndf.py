@@ -25,7 +25,7 @@ PU modes: ``clamp`` = ``pos + max(0, neg_raw)``; ``nnpu`` = Kiryo et al. 2017 st
 from __future__ import annotations
 
 import math
-from typing import Any, Literal, Protocol, Sequence
+from typing import Any, Literal, Sequence
 
 import torch
 import torch.nn as nn
@@ -34,17 +34,10 @@ from torch import Tensor
 
 from src.graph.builder import PNU_CODES
 from src.losses import PNU_N, PNU_P, PNU_U, prepare_inputs, zero_loss
-from src.losses.calibration import calibrated_prior, combine_sliding_and_calibrated_prior
 from src.losses.maturity_mask import trusted_negative_mask
 
 NNDFMode = Literal["clamp", "nnpu"]
 _PRIOR_EPS = 1e-4
-
-
-class AgePrior(Protocol):
-    """Anything with ``query(age_days) -> pi`` (e.g. ``calibration.SlidingWindowPrior``)."""
-
-    def query(self, age_days: Tensor) -> Tensor: ...
 
 
 def estimate_class_prior(
@@ -425,14 +418,10 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         amount_min_age_days: float = 0.0,
         maturity_window_days: float | None = None,
         calibrator: Any | None = None,
-        sliding_prior: AgePrior | None = None,
         bce_pos_weight: float = 1.0,
         u_conf_filter: bool = False,
         u_conf_hi: float = 0.80,
         u_conf_lo: float = 0.10,
-        use_calibrated_prior: bool = False,
-        prior_blend: float = 0.5,
-        max_prior_samples: int = 200_000,
         warmup_epochs: int = 0,
         use_age_aware: bool = True,
         lam: float | None = None,
@@ -483,20 +472,14 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             else float(maturity_window_days)
         )
         self.calibrator = calibrator
-        self.sliding_prior = sliding_prior
 
         self.bce_pos_weight = float(bce_pos_weight)
         self.u_conf_filter = bool(u_conf_filter)
         self.u_conf_hi = float(u_conf_hi)
         self.u_conf_lo = float(u_conf_lo)
-        self.use_calibrated_prior = bool(use_calibrated_prior)
-        self.prior_blend = float(prior_blend)
-        self.max_prior_samples = int(max_prior_samples)
         self.warmup_epochs = int(warmup_epochs)
         self.use_age_aware = bool(use_age_aware)
         self._base_prior = float(prior)
-        self._u_logits: list[Tensor] = []
-        self._u_n = 0
         if self.use_age_aware:
             if self.maturity_window_days is None or self.maturity_window_days <= 0:
                 raise ValueError("use_age_aware=True requires maturity_window_days > 0.")
@@ -523,22 +506,10 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         return self.amount_weighted or self.amount_threshold is not None
 
     def end_epoch(self) -> float | None:
-        """Refit temperature using mature TRAIN rows and optionally blend with calibrated_prior on U."""
+        """Refit temperature using mature TRAIN rows."""
         if self.calibrator is None:
             return None
-        t_new = self.calibrator.refit()
-        if self._u_logits:
-            u_z = torch.cat(self._u_logits)
-            self._u_logits, self._u_n = [], 0
-            if self.use_calibrated_prior and self.calibrator.last_raw_temperature is not None and u_z.numel() > 0:
-                pi_cal = calibrated_prior(u_z, self.calibrator.scaler)
-                blended = combine_sliding_and_calibrated_prior(
-                    self._base_prior, pi_cal, blend=self.prior_blend
-                )
-                lo = max(_PRIOR_EPS, 0.6 * self._base_prior)
-                hi = min(1.0 - _PRIOR_EPS, 1.4 * self._base_prior)
-                self.prior = float(min(max(blended, lo), hi))
-        return t_new
+        return self.calibrator.refit()
 
     def _bce(self, logits: Tensor, target: Tensor) -> Tensor:
         # Preserve the original V1.5 numerical path when pos_weight == 1.
@@ -679,19 +650,6 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         u_remaining = view & (pnu_pu == PNU_U)
         u_kept = u_remaining
 
-        if (
-            self.use_calibrated_prior
-            and self.calibrator is not None
-            and self.training
-            and torch.is_grad_enabled()
-            and bool(u_remaining.any())
-        ):
-            room = self.max_prior_samples - self._u_n
-            if room > 0:
-                uz = preds[u_remaining].detach().float()[:room].cpu()
-                self._u_logits.append(uz)
-                self._u_n += int(uz.numel())
-
         if self.u_conf_filter:
             # Detach the selection decision: no gradient through the mask.
             confidence = z.detach().sigmoid()
@@ -713,9 +671,6 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
             n_u_kept / n_u_remaining.clamp_min(1.0),
             preds.new_zeros(()),
         )
-
-        # ---- Sliding prior on the actual U rows entering this PU batch -----
-        pi: Tensor | None = None
 
         if self.use_age_aware and self.age_aware_pu is not None:
             pu = self.age_aware_pu(
@@ -743,29 +698,12 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
                     "prior_used": preds.new_tensor(self.prior).detach(),
                 }
         else:
-            if self.sliding_prior is not None:
-                if age is None:
-                    raise ValueError(
-                        "sliding_prior is set: `age_days` is required."
-                    )
-
-                if bool(u_kept.any()):
-                    age_u = age[u_kept]
-
-                    pi = (
-                        self.sliding_prior.query(age_u)
-                        .to(preds.dtype)
-                        .mean()
-                        .clamp(_PRIOR_EPS, 1.0 - _PRIOR_EPS)
-                    )
-
             parts = self.risks(
                 z,
                 y_obs,
                 pnu_pu,
                 view_pu,
                 amt,
-                prior=pi,
             )
 
             # Connected zero is essential when confidence filtering removes all U
@@ -780,22 +718,14 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
                     "neg_risk": zero,
                     "clamped": zero,
                     "ascent": zero,
-                    "prior_used": (
-                        preds.new_tensor(self.prior)
-                        if pi is None
-                        else pi
-                    ).detach(),
+                    "prior_used": preds.new_tensor(self.prior).detach(),
                 }
             else:
                 pu, ascent = self._pu_loss(parts)
 
                 risks = {k: v.detach() for k, v in parts.items()}
                 risks["ascent"] = ascent.detach()
-                risks["prior_used"] = (
-                    preds.new_tensor(self.prior)
-                    if pi is None
-                    else pi
-                ).detach()
+                risks["prior_used"] = preds.new_tensor(self.prior).detach()
 
         risks.update({
             "bce": bce.detach(),

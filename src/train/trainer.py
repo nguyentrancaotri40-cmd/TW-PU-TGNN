@@ -30,17 +30,14 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from src.losses.calibration import (
-    MatureTemperatureTracker, SlidingWindowPrior, estimate_mature_cohort_prior, estimate_val_prior, get_validation_prior, sliding_window_prior, unlabeled_prior,
-    unlabeled_prior_raw, young_counts, adjusted_population_prior,
-)
+from src.losses.calibration import MatureTemperatureTracker
 from src.losses.maturity_mask import MaturityMaskLoss
 from src.losses.tw_nndf import HybridTWnnDFLoss, TimeWindowNNDFLoss
 from src.data.dataset import load_phase_datasets, read_meta, seed_labels
 from src.eval import metrics as M
 from src.graph.builder import PNU_CODES, TXN
 from src.losses import (
-    DelayIPWLoss, NaiveBCELoss, build_loss, compute_age_days, estimate_class_prior, lam_from_median_delay,
+    DelayIPWLoss, NaiveBCELoss, build_loss, compute_age_days, lam_from_median_delay,
 )
 from src.models.classifier import FraudClassifier, entity_vocab_sizes_from_meta
 from src.train.utils import (
@@ -56,7 +53,6 @@ NNDF_KEYS = (
     "ascent", "bce", "pu_loss", "prior_used",
     "u_raw_count", "u_pu_count", "u_kept_count", "u_kept_frac",
 )
-PRIOR_MODES = ("mature_mean", "sliding_window", "sliding_unlabeled", "sliding_dynamic")
 AMOUNT_KEYS = ("amount_aware", "amount_quantile", "amount_min_age_days")
 
 
@@ -73,7 +69,7 @@ class TrainConfig:
     weight_decay: float = 1e-5
     warmup_epochs: int = 1               # LR linear warmup epochs
     nnpu_warmup_epochs: int = 0          # BCE-only warmup epochs before switching to nnPU
-    patience: int = 15
+    patience: int = 10
     min_delta: float = 0.0
     monitor: str = "pr_auc"
     grad_clip: float | None = 1.0
@@ -117,7 +113,7 @@ class TrainConfig:
             weight_decay=float(t.get("weight_decay", 1e-5)),
             warmup_epochs=int(t.get("warmup_epochs", 1)),
             nnpu_warmup_epochs=nnpu_wu,
-            patience=int(t.get("patience", 15)),
+            patience=int(t.get("patience", 10)),
             min_delta=float(t.get("min_delta", 0.0)),
             monitor=str(t.get("monitor", "pr_auc")),
             grad_clip=None if clip is None else float(clip),
@@ -245,10 +241,11 @@ def build_training_loss(
             if lam_raw is None
             else float(lam_raw)
         )
-        prior_mode = str(params.pop("prior_mode", "mature_mean"))
-        span_days = float(params.pop("prior_span_days", 14.0))
-        n_windows = int(params.pop("prior_n_windows", 3))
-        shrink = float(params.pop("prior_shrink", 200.0))
+        # Consume legacy prior-estimation keys cleanly so older configs/tests never fail.
+        params.pop("prior_mode", None)
+        params.pop("prior_span_days", None)
+        params.pop("prior_n_windows", None)
+        params.pop("prior_shrink", None)
         variant = str(params.pop("variant", "pu_only"))
         lambda_pu = float(params.pop("lambda_pu", 1.0))
         calib_cfg = dict(params.pop("calibration", None) or {})
@@ -267,10 +264,6 @@ def build_training_loss(
             if k in params
         }
 
-        if prior_mode not in PRIOR_MODES:
-            raise ValueError(
-                f"prior_mode must be one of {PRIOR_MODES}."
-            )
         if variant not in ("pu_only", "hybrid"):
             raise ValueError(
                 "loss.tw_nndf.variant must be 'pu_only' or 'hybrid'."
@@ -280,128 +273,19 @@ def build_training_loss(
                 params["unlabeled_statuses"]
             )
 
-        if use_age_aware:
-            # AgeAwarePULoss does not use class-prior estimation from calibration.py.
-            prior = float(cfg.prior) if cfg.prior is not None else 0.05
-            est = prior
-            prior_auto = prior
-            source = "skipped_age_aware"
-        else:
-            est = estimate_class_prior(
-                full.y_obs,
-                age_all,
-                window,
-                eff_view,
-            )
-            est_pop = adjusted_population_prior(
-                full.y_obs, full.pnu, age_all, window, eff_view,
-            )
-            n_p_young, n_u_young = young_counts(
-                full.pnu, age_all, window, eff_view,
-            )
-            if n_u_young > 0:
-                prior_auto = unlabeled_prior(est_pop, n_p_young, n_u_young)
-            else:
-                prior_auto = float(est_pop)
-
-            info.update(
-                prior_mature_raw=float(est),
-                prior_population_adjusted=float(est_pop),
-                prior_estimated=prior_auto,
-            )
-
-            if prior_mode in ("sliding_window", "sliding_unlabeled"):
-                sw = sliding_window_prior(
-                    full.y_obs,
-                    age_all,
-                    window,
-                    in_train_view=eff_view,
-                    span_days=span_days,
-                    n_windows=n_windows,
-                )
-                info.update(
-                    prior_pooled=float(sw.prior),
-                    prior_window_rates=list(sw.window_rates),
-                    prior_window_counts=list(sw.window_counts),
-                )
-
-                if prior_mode == "sliding_window":
-                    pi_pop = adjusted_population_prior(
-                        full.y_obs, full.pnu, age_all, window, eff_view,
-                    )
-                    n_p, n_u = young_counts(
-                        full.pnu, age_all, window, eff_view,
-                    )
-                    if n_u > 0:
-                        prior_auto = unlabeled_prior(pi_pop, n_p, n_u)
-                    else:
-                        prior_auto = float(pi_pop)
-                    info.update(
-                        prior_mature_raw=float(sw.prior),
-                        prior_population_adjusted=float(pi_pop),
-                    )
-                else:
-                    if tuple(
-                        params.get("unlabeled_statuses", ("U",))
-                    ) != ("U",):
-                        raise ValueError(
-                            "prior_mode='sliding_unlabeled' needs "
-                            "unlabeled_statuses == ['U']."
-                        )
-
-                    n_p, n_u = young_counts(
-                        full.pnu,
-                        age_all,
-                        window,
-                        eff_view,
-                    )
-                    pi_mature = float(sw.prior)
-                    if n_u > 0:
-                        raw_u = unlabeled_prior_raw(pi_mature, n_p, n_u)
-                        prior_auto = unlabeled_prior(pi_mature, n_p, n_u)
-                    else:
-                        raw_u = pi_mature
-                        prior_auto = pi_mature
-                    info.update(
-                        n_P_young=n_p, n_U_young=n_u,
-                        prior_unlabeled_raw=float(raw_u),
-                        prior_mature_raw=float(sw.prior),
-                        prior_estimated=float(prior_auto),
-                    )
-
-            if cfg.prior is not None:
-                prior = float(cfg.prior)
-                source = "config"
-            elif prior_mode == "sliding_unlabeled":
-                prior = estimate_mature_cohort_prior(
-                    full.y_obs,
-                    full.pnu,
-                    age_all,
-                    window,
-                    in_train_view=eff_view,
-                    span_days=span_days,
-                    n_windows=n_windows,
-                    y_true=getattr(full, "y_true", None),
-                )
-                source = "mature_cohort_sliding"
-                info.update(prior_estimated=float(prior))
-            elif val_ds is not None:
-                prior = get_validation_prior(val_ds, window)
-                source = "validation"
-                info.update(prior_val=float(prior), prior_estimated=float(prior))
-            else:
-                prior = prior_auto
-                source = "estimated" if prior_mode == "mature_mean" else prior_mode
+        # Class-prior estimation from calibration.py is removed (AgeAwarePULoss uses c(age)).
+        prior = float(cfg.prior) if cfg.prior is not None else 0.05
+        source = "age_aware_none" if use_age_aware else ("config" if cfg.prior is not None else "fixed_default")
 
         info.update(
             prior=prior,
-            prior_mode=prior_mode,
+            prior_mode="none",
             prior_source=source,
             variant=variant,
             use_age_aware=use_age_aware,
             lam=lam,
-            prior_pooled=float(info.get("prior_pooled", est)),
-            prior_unlabeled_raw=float(info.get("prior_unlabeled_raw", prior_auto)),
+            prior_pooled=prior,
+            prior_unlabeled_raw=prior,
         )
 
         if bool(params.get("amount_weighted", False)):
@@ -419,21 +303,6 @@ def build_training_loss(
 
         thr, min_age = amount_rule(aw)
 
-        sp = None
-        if (not use_age_aware) and prior_mode == "sliding_dynamic" and cfg.prior is None:
-            sp = SlidingWindowPrior.fit(
-                full.y_obs,
-                age_all,
-                window,
-                full.in_train_view,
-                span_days=span_days,
-                shrink=shrink,
-            )
-            info.update(
-                prior_dynamic_min=float(sp.table.min()),
-                prior_dynamic_max=float(sp.table.max()),
-            )
-
         # Pop enabled before passing the remaining calibration settings.
         calibration_enabled = bool(calib_cfg.pop("enabled", True))
         tracker = (
@@ -442,17 +311,10 @@ def build_training_loss(
             else None
         )
 
-        use_cal_prior = (
-            (not use_age_aware)
-            and prior_mode == "sliding_unlabeled"
-            and cfg.prior is None
-            and val_ds is None
-            and tracker is not None
-        )
         info.update(
             lambda_pu=lambda_pu,
             calibration=tracker is not None,
-            use_calibrated_prior=use_cal_prior,
+            use_calibrated_prior=False,
         )
         info.update(**{
             f"v2_{k}": v for k, v in v2.items()
@@ -467,8 +329,6 @@ def build_training_loss(
             amount_min_age_days=min_age,
             maturity_window_days=window,
             calibrator=tracker,
-            sliding_prior=sp,
-            use_calibrated_prior=use_cal_prior,
             warmup_epochs=cfg.nnpu_warmup_epochs,
             use_age_aware=use_age_aware,
             lam=lam,

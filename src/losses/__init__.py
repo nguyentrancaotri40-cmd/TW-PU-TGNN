@@ -82,7 +82,6 @@ _LAZY: dict[str, tuple[str, str]] = {
     "tw_nndf_loss": ("src.losses.tw_nndf", "tw_nndf_loss"),
     "estimate_class_prior": ("src.losses.tw_nndf", "estimate_class_prior"),
     "HybridTWnnDFLoss": ("src.losses.tw_nndf", "HybridTWnnDFLoss"),
-    "SlidingWindowPrior": ("src.losses.calibration", "SlidingWindowPrior"),
     "MatureTemperatureTracker": ("src.losses.calibration", "MatureTemperatureTracker"),
     "trusted_negative_mask": ("src.losses.maturity_mask", "trusted_negative_mask"),
     "logits_grad": ("src.losses.canary", "logits_grad"),

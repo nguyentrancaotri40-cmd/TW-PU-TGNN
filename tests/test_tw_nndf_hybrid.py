@@ -7,7 +7,7 @@ import torch.nn.functional as F
 
 from src.losses import PNU_N, PNU_P, PNU_U
 from src.losses.calibration import (
-    MatureTemperatureTracker, SlidingWindowPrior, TemperatureScaler, TemperatureScaling,
+    MatureTemperatureTracker, TemperatureScaler, TemperatureScaling,
 )
 from src.losses.maturity_mask import (
     MaturityMaskedBCELoss, MaturityMaskLoss, trusted_negative_mask,
@@ -108,67 +108,6 @@ def test_cost_sensitive_weights_change_the_pu_term_only_when_enabled():
         run(on, f, y, pnu, age, view, None)
 
 
-# ------------------------------------------------------------------ sliding_prior (FIX 1) ---------------------
-def _table():
-    return SlidingWindowPrior(torch.tensor([0.05, 0.2]), 0.1, 10.0)  # age 5 -> bin 0 ; age 15 -> bin 1
-
-
-def test_hybrid_accepts_sliding_prior_and_uses_it_for_the_batch_prior():
-    f, y, pnu, age, view, amt = make()  # remaining U rows have age 5.0 -> pi = 0.05
-    dyn = HybridTWnnDFLoss(0.5, sliding_prior=_table(), maturity_window_days=7.0, use_age_aware=False)
-    run(dyn, f, y, pnu, age, view, amt)
-    assert float(dyn.last_risks["prior_used"]) == pytest.approx(0.05)
-    fixed = HybridTWnnDFLoss(0.5, maturity_window_days=7.0, use_age_aware=False)
-    run(fixed, f, y, pnu, age, view, amt)
-    assert float(fixed.last_risks["prior_used"]) == pytest.approx(0.5)
-
-
-def test_sliding_prior_follows_the_age_of_the_u_rows():
-    f, y, pnu, age, view, amt = make()
-    old = age.clone()
-    old[pnu == PNU_U] = 15.0  # bin 1 -> 0.2
-    a = HybridTWnnDFLoss(0.5, sliding_prior=_table(), maturity_window_days=7.0, use_age_aware=False)
-    b = HybridTWnnDFLoss(0.5, sliding_prior=_table(), maturity_window_days=7.0, use_age_aware=False)
-    run(a, f, y, pnu, age, view, amt)
-    run(b, f, y, pnu, old, view, amt)
-    assert float(b.last_risks["prior_used"]) == pytest.approx(0.2)
-    assert float(a.last_risks["neg_risk_raw"]) != float(b.last_risks["neg_risk_raw"])
-
-
-def test_sliding_prior_ignores_trusted_rows_and_needs_age_days():
-    f, y, pnu, age, view, amt = make()
-    u_idx = (pnu == PNU_U).nonzero().squeeze(1)
-    amt = amt.clone()
-    amt[u_idx[:3]] = 500.0
-    age = age.clone()
-    age[u_idx[:3]] = 15.0  # trusted rows (old+large) would pull pi to 0.2 if they stayed in U
-    loss = HybridTWnnDFLoss(
-        0.5, amount_threshold=100.0, amount_min_age_days=10.0,
-        sliding_prior=_table(), maturity_window_days=7.0, use_age_aware=False,
-    )
-    run(loss, f, y, pnu, age, view, amt)
-    assert float(loss.last_risks["prior_used"]) == pytest.approx(0.05)  # only the 3 young U rows
-    with pytest.raises(ValueError):
-        loss(f, y, pnu, in_train_view=view, amount=amt)  # no age_days
-
-
-def _grid():
-    ages = torch.arange(100).float().repeat_interleave(200) + 0.5
-    b, i = ages.floor().long(), torch.arange(20000) % 200
-    k = torch.where(b >= 60, 20, torch.where(b >= 30, 4, 0))
-    return ages, (i < k).float()
-
-
-def test_sliding_window_prior_fit_follows_the_past_window_and_ignores_young_rows():
-    ages, y = _grid()
-    sp = SlidingWindowPrior.fit(y, ages, 30.0, span_days=14.0, shrink=200.0)
-    assert float(sp.table[0]) < 0.04 and float(sp.table[40]) > 0.08  # windows [30,44) vs [70,84)
-    y2 = y.clone()
-    y2[ages < 30.0] = 1.0  # young labels must not change pi
-    assert torch.allclose(sp.table, SlidingWindowPrior.fit(y2, ages, 30.0).table)
-    assert sp.query(torch.tensor([0.5, 1e6])).shape == (2,)
-
-
 # ------------------------------------------------------------------ maturity_mask amount_aware (FIX 2) --------
 def test_maturity_masked_bce_alias_and_amount_aware_gradients():
     assert MaturityMaskedBCELoss is MaturityMaskLoss
@@ -234,7 +173,7 @@ def test_validation_style_calls_cannot_change_T():
 
 def test_no_api_accepts_validation_or_test_data():
     for fn in (MatureTemperatureTracker.collect, MatureTemperatureTracker.refit, TemperatureScaler.fit,
-               TemperatureScaler.fit_on_mature, SlidingWindowPrior.fit, SlidingWindowPrior.query):
+               TemperatureScaler.fit_on_mature):
         names = list(inspect.signature(fn).parameters)
         assert not any(n.startswith(("val", "test")) for n in names), (fn, names)
 
@@ -266,7 +205,7 @@ def test_refit_changes_the_pu_term_input():
 
 def test_no_u_in_batch_gives_bce_only_and_complete_risk_keys():
     f, y, pnu, age, view, amt = make(n_u=0)
-    loss = HybridTWnnDFLoss(0.1, sliding_prior=_table(), maturity_window_days=7.0)
+    loss = HybridTWnnDFLoss(0.1, maturity_window_days=7.0)
     out = run(loss, f.clone().requires_grad_(True), y, pnu, age, view, amt)
     assert torch.isfinite(out) and all(k in loss.last_risks for k in (*KEYS, "bce", "prior_used"))
 
@@ -288,7 +227,7 @@ def test_tiny_training_loop_with_epoch_refits_is_finite():
     opt = torch.optim.Adam(lin.parameters(), lr=1e-2)
     # FIX: maturity_window_days=30.0 is now required whenever a calibrator is passed
     loss_fn = HybridTWnnDFLoss(0.1, amount_weighted=True, amount_ref=10.0, calibrator=MatureTemperatureTracker(),
-                               maturity_window_days=30.0, sliding_prior=_table())
+                               maturity_window_days=30.0)
     for step in range(40):
         opt.zero_grad()
         loss = run(loss_fn, lin(x).squeeze(1), y, pnu, age, view, amt)

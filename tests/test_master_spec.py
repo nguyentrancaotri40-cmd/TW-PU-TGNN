@@ -7,7 +7,6 @@ import torch
 import yaml
 
 from src.graph.builder import PNU_CODES
-from src.losses.calibration import estimate_mature_cohort_prior
 from src.losses.tw_nndf import HybridTWnnDFLoss
 from src.models.classifier import FraudClassifier
 
@@ -32,8 +31,8 @@ def test_master_spec_configs_and_fairness():
     t = base["train"]
     assert t["lr"] == 0.001
     assert t["epochs"] == 100
-    assert t["patience"] == 15
-    assert t["nnpu_warmup_epochs"] == 5
+    assert t["patience"] == 10
+    assert t["nnpu_warmup_epochs"] == 0
 
     # Both SAGE and GAT share the exact same FraudClassifier head & GRU temporal encoder
     vocab = {"card": 16}
@@ -55,22 +54,6 @@ def test_master_spec_configs_and_fairness():
     assert sw["seeds"] == [42]
     assert sw["val_only"] is True
     assert [v["lambda_pu"] for v in sw["variants"].values()] == [0.1, 0.5, 1.0, 2.0, 5.0]
-
-
-def test_prior_estimation_delay_low_not_off_by_4x():
-    torch.manual_seed(42)
-    n = 10_000
-    age = torch.cat([torch.linspace(7.0, 60.0, 7000), torch.linspace(0.0, 6.9, 3000)])
-    y_true = (torch.rand(n) < 0.025).long()
-    y_obs = y_true.clone()
-    imm = age < 7.0
-    y_obs[imm] = (y_true[imm].bool() & (torch.rand(int(imm.sum())) < 0.3)).long()
-    pnu = torch.where(y_obs == 1, PNU_CODES["P"], torch.where(age >= 7.0, PNU_CODES["N"], PNU_CODES["U"]))
-
-    pi_true = float(y_true[pnu == PNU_CODES["U"]].float().mean())
-    pi_est = estimate_mature_cohort_prior(y_obs, pnu, age, 7.0, y_true=y_true)
-    ratio = pi_est / max(pi_true, 1e-6)
-    assert 0.5 <= ratio <= 2.0, f"pi_est={pi_est:.4f} drifted too far from pi_true={pi_true:.4f}"
 
 
 def test_twnndf_cost_sensitive_mean_one_and_warmup():
