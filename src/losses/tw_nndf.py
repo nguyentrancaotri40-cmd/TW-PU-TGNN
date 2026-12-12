@@ -12,8 +12,8 @@ Two classes
 * PU region: P versus the remaining U. P appears in BOTH terms (design choice, KHÔNG CHẮC).
 * Cost-sensitive: ``amount_weighted=True`` multiplies every P / U row's loss by
   ``min(amount / amount_ref, max_weight)`` inside the same means, with the same prior.
-* Prior: a fixed ``prior`` (scalar from the trainer), or, if ``sliding_prior`` is given,
-  the batch prior ``mean(sliding_prior.query(age_days[remaining U rows]))``.
+* Age-aware PU: ``AgeAwarePULoss`` estimates ``lam`` from the mature cohort (``age >= W``) via
+  Weibull MLE / Kaplan-Meier when ``estimate_lambda_from_mature=True`` (no simulator config leak).
 * Calibration: the PU term sees ``logits / T`` with ``T`` from ``MatureTemperatureTracker``.
   Calibration collection is restricted to mature TRAIN P/N rows with ``age_days >= W``.
   Trusted-U rows are never calibration negatives.
@@ -34,6 +34,7 @@ from torch import Tensor
 
 from src.graph.builder import PNU_CODES
 from src.losses import PNU_N, PNU_P, PNU_U, prepare_inputs, zero_loss
+from src.losses.delay_ipw import LambdaEstMethod, estimate_lambda_from_mature_cohort
 from src.losses.maturity_mask import trusted_negative_mask
 
 NNDFMode = Literal["clamp", "nnpu"]
@@ -236,6 +237,9 @@ class TimeWindowNNDFLoss(nn.Module):
         in_train_view: Tensor | None = None,
         amount: Tensor | None = None,
         current_epoch: int | None = None,
+        delay_days: Tensor | None = None,
+        detection_time: Tensor | None = None,
+        time: Tensor | None = None,
     ) -> Tensor:
         parts = self.risks(
             preds,
@@ -264,21 +268,28 @@ class AgeAwarePULoss(nn.Module):
     For U rows: ``-log(1 - c * p)``, where ``c = P(reported | fraud, age)``:
       * ``c = 1`` if ``age >= W``
       * ``c = (1 - exp(-lam * age)) / (1 - exp(-lam * W))`` otherwise.
+
+    When ``estimate_lambda_from_mature=True`` and ``lam`` is not given, ``lam`` is estimated
+    strictly from the mature cohort (``age >= W``) via Weibull MLE / Kaplan-Meier without
+    reading simulator delay parameters.
     """
 
     def __init__(
         self,
-        lam: float,
-        maturity_window_days: float,
+        lam: float | None = None,
+        maturity_window_days: float = 7.0,
         unlabeled_statuses: Sequence[str] = ("U",),
         amount_weighted: bool = False,
         amount_ref: float | None = None,
         max_weight: float = 10.0,
         eps: float = 1e-6,
+        estimate_lambda_from_mature: bool = True,
     ) -> None:
         super().__init__()
-        if lam <= 0.0:
+        if lam is not None and lam <= 0.0:
             raise ValueError("lam must be > 0.")
+        if lam is None and not estimate_lambda_from_mature:
+            raise ValueError("lam must be > 0 when estimate_lambda_from_mature=False.")
         if maturity_window_days <= 0.0:
             raise ValueError("maturity_window_days must be > 0.")
         statuses = tuple(unlabeled_statuses)
@@ -289,13 +300,14 @@ class AgeAwarePULoss(nn.Module):
         if max_weight <= 0:
             raise ValueError("max_weight must be > 0.")
 
-        self.lam = float(lam)
+        self.lam: float | None = None if lam is None else float(lam)
         self.maturity_window_days = float(maturity_window_days)
         self.unlabeled_statuses = statuses
         self.amount_weighted = bool(amount_weighted)
         self.amount_ref = None if amount_ref is None else float(amount_ref)
         self.max_weight = float(max_weight)
         self.eps = float(eps)
+        self.estimate_lambda_from_mature = bool(estimate_lambda_from_mature)
 
         self.register_buffer(
             "_unlabeled_codes",
@@ -307,6 +319,35 @@ class AgeAwarePULoss(nn.Module):
     @property
     def needs_amount(self) -> bool:
         return self.amount_weighted
+
+    def fit_lambda_from_mature(
+        self,
+        age_days: Tensor,
+        y_obs: Tensor,
+        *,
+        delay_days: Tensor | None = None,
+        detection_time: Tensor | None = None,
+        time: Tensor | None = None,
+        in_train_view: Tensor | None = None,
+        method: LambdaEstMethod = "weibull_mle",
+    ) -> float:
+        """Estimate and cache ``self.lam`` solely from the mature cohort (age >= W)."""
+        self.lam = estimate_lambda_from_mature_cohort(
+            age_days,
+            y_obs,
+            self.maturity_window_days,
+            delay_days=delay_days,
+            detection_time=detection_time,
+            time=time,
+            in_train_view=in_train_view,
+            method=method,
+        )
+        return self.lam
+
+    def _effective_lam(self) -> float:
+        if self.lam is not None:
+            return self.lam
+        return math.log(2.0) / max(self.maturity_window_days / 2.0, 1e-6)
 
     def _row_weights(self, amount: Tensor | None, n: int, like: Tensor) -> Tensor:
         if amount is None:
@@ -322,9 +363,10 @@ class AgeAwarePULoss(nn.Module):
         return w / w.mean().clamp_min(1e-8)
 
     def _c_factor(self, age_days: Tensor, like: Tensor) -> Tensor:
+        lam = self._effective_lam()
         age = age_days.reshape(-1).to(device=like.device, dtype=like.dtype).clamp(min=0.0)
-        denom = max(1.0 - math.exp(-self.lam * self.maturity_window_days), 1e-12)
-        c_young = (1.0 - torch.exp(-self.lam * age)) / denom
+        denom = max(1.0 - math.exp(-lam * self.maturity_window_days), 1e-12)
+        c_young = (1.0 - torch.exp(-lam * age)) / denom
         return torch.where(
             age >= self.maturity_window_days,
             torch.ones_like(age),
@@ -341,10 +383,24 @@ class AgeAwarePULoss(nn.Module):
         in_train_view: Tensor | None = None,
         amount: Tensor | None = None,
         current_epoch: int | None = None,
+        delay_days: Tensor | None = None,
+        detection_time: Tensor | None = None,
+        time: Tensor | None = None,
     ) -> Tensor:
         if age_days is None:
             raise ValueError("AgeAwarePULoss requires `age_days`.")
-        preds, _, pnu, view = prepare_inputs(preds, y_obs, pnu_status, in_train_view)
+        preds, y_obs_f, pnu, view = prepare_inputs(preds, y_obs, pnu_status, in_train_view)
+        if self.lam is None and self.estimate_lambda_from_mature and (
+            delay_days is not None or (detection_time is not None and time is not None)
+        ):
+            self.fit_lambda_from_mature(
+                age_days,
+                y_obs_f,
+                delay_days=delay_days,
+                detection_time=detection_time,
+                time=time,
+                in_train_view=view,
+            )
 
         pos = view & (pnu == PNU_P)
         unl = view & torch.isin(pnu, self._unlabeled_codes.to(pnu.device))
@@ -425,6 +481,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         warmup_epochs: int = 0,
         use_age_aware: bool = True,
         lam: float | None = None,
+        estimate_lambda_from_mature: bool = True,
     ) -> None:
         if tuple(unlabeled_statuses) != ("U",):
             raise ValueError(
@@ -479,15 +536,17 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         self.u_conf_lo = float(u_conf_lo)
         self.warmup_epochs = int(warmup_epochs)
         self.use_age_aware = bool(use_age_aware)
+        self.estimate_lambda_from_mature = bool(estimate_lambda_from_mature)
         self._base_prior = float(prior)
         if self.use_age_aware:
             if self.maturity_window_days is None or self.maturity_window_days <= 0:
                 raise ValueError("use_age_aware=True requires maturity_window_days > 0.")
-            eff_lam = (
-                float(lam)
-                if lam is not None
-                else math.log(2.0) / max(self.maturity_window_days / 2.0, 1e-6)
-            )
+            if lam is not None:
+                eff_lam: float | None = float(lam)
+            elif self.estimate_lambda_from_mature:
+                eff_lam = None
+            else:
+                eff_lam = math.log(2.0) / max(self.maturity_window_days / 2.0, 1e-6)
             self.lam = eff_lam
             self.age_aware_pu: AgeAwarePULoss | None = AgeAwarePULoss(
                 lam=eff_lam,
@@ -496,6 +555,7 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
                 amount_weighted=amount_weighted,
                 amount_ref=amount_ref,
                 max_weight=max_weight,
+                estimate_lambda_from_mature=self.estimate_lambda_from_mature,
             )
         else:
             self.lam = None if lam is None else float(lam)
@@ -530,6 +590,9 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         in_train_view: Tensor | None = None,
         amount: Tensor | None = None,
         current_epoch: int | None = None,
+        delay_days: Tensor | None = None,
+        detection_time: Tensor | None = None,
+        time: Tensor | None = None,
     ) -> Tensor:
         preds, _, pnu, view = prepare_inputs(
             preds,
@@ -673,6 +736,20 @@ class HybridTWnnDFLoss(TimeWindowNNDFLoss):
         )
 
         if self.use_age_aware and self.age_aware_pu is not None:
+            if (
+                self.age_aware_pu.lam is None
+                and self.estimate_lambda_from_mature
+                and age is not None
+                and (delay_days is not None or (detection_time is not None and time is not None))
+            ):
+                self.lam = self.age_aware_pu.fit_lambda_from_mature(
+                    age,
+                    y_obs,
+                    delay_days=delay_days,
+                    detection_time=detection_time,
+                    time=time,
+                    in_train_view=view,
+                )
             pu = self.age_aware_pu(
                 z,
                 y_obs,

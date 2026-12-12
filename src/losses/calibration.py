@@ -18,7 +18,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
-PRIOR_EPS: float = 1e-4
 T_MIN_DEFAULT: float = 0.5
 T_MAX_DEFAULT: float = 4.0
 
@@ -157,7 +156,6 @@ __all__ = [
     "TemperatureScaler",
     "TemperatureScaling",
     "MatureTemperatureTracker",
-    "PRIOR_EPS",
     "T_MIN_DEFAULT",
     "T_MAX_DEFAULT",
 ]

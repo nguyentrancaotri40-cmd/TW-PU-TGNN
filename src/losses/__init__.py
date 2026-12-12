@@ -77,6 +77,10 @@ _LAZY: dict[str, tuple[str, str]] = {
     "DelayIPWLoss": ("src.losses.delay_ipw", "DelayIPWLoss"),
     "delay_ipw_loss": ("src.losses.delay_ipw", "delay_ipw_loss"),
     "lam_from_median_delay": ("src.losses.delay_ipw", "lam_from_median_delay"),
+    "estimate_lambda_from_mature_cohort": ("src.losses.delay_ipw", "estimate_lambda_from_mature_cohort"),
+    "nnPU": ("src.losses.baseline_pu", "nnPU"),
+    "FNW": ("src.losses.baseline_pu", "FNW"),
+    "FSIW": ("src.losses.baseline_pu", "FSIW"),
     "TimeWindowNNDFLoss": ("src.losses.tw_nndf", "TimeWindowNNDFLoss"),
     "AgeAwarePULoss": ("src.losses.tw_nndf", "AgeAwarePULoss"),
     "tw_nndf_loss": ("src.losses.tw_nndf", "tw_nndf_loss"),
@@ -95,6 +99,9 @@ LOSS_CLASSES: dict[str, str] = {
     "maturity_mask": "MaturityMaskLoss",
     "delay_ipw": "DelayIPWLoss",
     "tw_nndf": "TimeWindowNNDFLoss",
+    "nnpu": "nnPU",
+    "fnw": "FNW",
+    "fsiw": "FSIW",
 }
 
 

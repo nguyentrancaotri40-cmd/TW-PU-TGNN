@@ -51,12 +51,12 @@ import yaml
 
 from src.train.utils import PREREG_STATUS, deep_update, jsonable, load_config, make_run_id, write_json
 
-LOSSES = ("naive_bce", "maturity_mask", "delay_ipw", "tw_nndf")
+LOSSES = ("naive_bce", "maturity_mask", "delay_ipw", "tw_nndf", "nnpu", "fnw", "fsiw")
 HASHED_SECTIONS = ("sampler", "model", "train", "eval", "loss", "features")
 
 RESULT_COLUMNS: list[str] = [
     "run_id", "status", "group", "delay", "loss", "variant", "oracle",
-    "backbone", "use_temporal", "lp_features", "seed",
+    "backbone", "use_temporal", "lp_features", "seed", "ablation_keep_nodes",
     "prior_override", "in_dim", "n_params", "best_epoch", "epochs_run", "early_stop_metric",
     "val_pr_auc", "val_roc_auc", "test_pr_auc", "test_roc_auc", "test_recall_at_fpr",
     "test_recall_at_valthr", "test_fpr_at_valthr", "test_efl", "test_efl_ratio",
@@ -88,6 +88,7 @@ class RunSpec:
     seed: int
     prior: float | None = None
     variant: str | None = None
+    ablation_keep_nodes: str = "keep"
 
     @property
     def label(self) -> str:
@@ -98,10 +99,12 @@ class RunSpec:
     @property
     def run_id(self) -> str:
         rid = make_run_id(self.delay, self.label, self.backbone, self.use_temporal, self.lp, self.seed)
+        if self.ablation_keep_nodes == "drop":
+            rid = f"{rid}_drop"
         return rid if self.prior is None else f"{rid}_pi{self.prior:g}"
 
 
-def build_plan(bench: Mapping[str, Any]) -> list[RunSpec]:
+def build_plan(bench: Mapping[str, Any], *, ablation_keep_nodes: str = "keep") -> list[RunSpec]:
     """Expand groups, delays, losses, variants and seeds; reject duplicate run IDs."""
     seeds = [int(s) for s in bench["seeds"]]
     default_delays = list(bench["delays"])
@@ -143,7 +146,8 @@ def build_plan(bench: Mapping[str, Any]) -> list[RunSpec]:
                             spec = RunSpec(group=gname, delay=delay, loss=loss, oracle=oracle,
                                            backbone=str(g.get("backbone", default_backbone)),
                                            use_temporal=bool(g.get("use_temporal", True)), lp=bool(g.get("lp", False)),
-                                           seed=seed, prior=None if prior is None else float(prior), variant=var)
+                                           seed=seed, prior=None if prior is None else float(prior), variant=var,
+                                           ablation_keep_nodes=ablation_keep_nodes)
                             if spec.run_id in seen:
                                 raise ValueError(f"duplicate run_id {spec.run_id} (group '{gname}')")
                             seen.add(spec.run_id)
@@ -152,20 +156,23 @@ def build_plan(bench: Mapping[str, Any]) -> list[RunSpec]:
 
 
 def resolve_cfg(base_cfg: Mapping[str, Any], bench: Mapping[str, Any], spec: RunSpec, allow_default_lam: bool) -> dict:
-    """Per-run config. delay_ipw gets its lambda from ``lam_by_delay`` ONLY (base.yaml's lam is ignored)."""
+    """Per-run config. When ``estimate_lambda_from_mature`` is enabled, simulator ``lam_by_delay`` is never injected."""
     cfg = copy.deepcopy(dict(base_cfg))
-    if spec.loss in ("delay_ipw", "tw_nndf") and not spec.oracle:
-        lam = (bench.get("lam_by_delay") or {}).get(spec.delay)
-        if spec.loss == "delay_ipw" and lam is None and not allow_default_lam:
-            raise KeyError(f"lam_by_delay['{spec.delay}'] is not set in benchmark.yaml (decision C). "
-                           f"Set lambda = ln2 / median_delay_days of that delay, or pass --allow_default_lam (smoke only).")
+    if spec.loss in ("delay_ipw", "tw_nndf", "fnw", "fsiw") and not spec.oracle:
         loss_cfg = cfg.setdefault("loss", {})
         d = dict(loss_cfg.get(spec.loss) or {})
+        est_mature = bool(d.get("estimate_lambda_from_mature", spec.loss in ("tw_nndf", "fnw", "fsiw")))
         d.pop("lam", None)
-        if lam is not None:
-            d["lam"] = float(lam)
+        if not est_mature:
+            lam = (bench.get("lam_by_delay") or {}).get(spec.delay)
+            if spec.loss == "delay_ipw" and lam is None and not allow_default_lam:
+                raise KeyError(f"lam_by_delay['{spec.delay}'] is not set in benchmark.yaml (decision C). "
+                               f"Set lambda = ln2 / median_delay_days of that delay, or pass --allow_default_lam (smoke only).")
+            if lam is not None:
+                d["lam"] = float(lam)
         if spec.loss == "tw_nndf":
             d.setdefault("use_age_aware", True)
+            d.setdefault("estimate_lambda_from_mature", est_mature)
         loss_cfg[spec.loss] = d
 
     if spec.variant is not None:
@@ -272,7 +279,8 @@ def finalize_row(spec: RunSpec, res: Mapping[str, Any], *, wall: float, cfg_hash
     row["variant"] = spec.variant
     det = res["details"]
     info, hist = det.get("info", {}), det.get("fit", {}).get("history", [])
-    row.update(run_id=spec.run_id, status="ok", group=spec.group, prior_override=spec.prior, wall_seconds=wall,
+    row.update(run_id=spec.run_id, status="ok", group=spec.group, ablation_keep_nodes=spec.ablation_keep_nodes,
+               prior_override=spec.prior, wall_seconds=wall,
                cfg_hash=cfg_hash, meta_sha=meta_sha, finished_utc=_now_utc(), error="",
                lam=info.get("lam"), nndf_prior=info.get("prior"), nndf_prior_estimated=info.get("prior_estimated"),
                nndf_prior_pooled=info.get("prior_pooled"),
@@ -325,7 +333,8 @@ def failed_row(spec: RunSpec, exc: BaseException, *, wall: float, cfg_hash: str)
     msg = f"{type(exc).__name__}: {exc}".replace("\n", " ")[:300]
     return {"run_id": spec.run_id, "status": "failed", "group": spec.group, "delay": spec.delay, "loss": spec.label,
             "variant": spec.variant, "oracle": spec.oracle, "backbone": spec.backbone, "use_temporal": spec.use_temporal,
-            "lp_features": spec.lp, "seed": spec.seed, "prior_override": spec.prior, "wall_seconds": wall,
+            "lp_features": spec.lp, "seed": spec.seed, "ablation_keep_nodes": spec.ablation_keep_nodes,
+            "prior_override": spec.prior, "wall_seconds": wall,
             "prereg_status": PREREG_STATUS, "cfg_hash": cfg_hash, "finished_utc": _now_utc(), "error": msg}
 
 
@@ -381,7 +390,7 @@ def execute(
         oracle_key = (spec.backbone, spec.use_temporal, spec.lp, spec.seed)
         t0 = clock()
         try:
-            if spec.oracle and oracle_key in oracle_cache:
+            if spec.oracle and spec.ablation_keep_nodes == "keep" and oracle_key in oracle_cache:
                 res = copy.deepcopy(oracle_cache[oracle_key])
                 res["row"]["delay"] = spec.delay
                 wall = 0.0
@@ -389,13 +398,21 @@ def execute(
             else:
                 res = run_fn(cfgs[spec.run_id], pdir, loss=spec.loss, oracle=spec.oracle, backbone=spec.backbone,
                              use_temporal=spec.use_temporal, lp=spec.lp, seed=spec.seed, device=device,
+                             ablation_keep_nodes=spec.ablation_keep_nodes,
                              save_dir=None, max_train_batches=max_train_batches, **extra)
                 wall = clock() - t0
-                if spec.oracle:
+                if spec.oracle and spec.ablation_keep_nodes == "keep":
                     oracle_cache[oracle_key] = copy.deepcopy(res)
                 walls.append(wall)
             row = finalize_row(spec, res, wall=wall, cfg_hash=cfg_hash, meta_sha=_meta_sha(pdir))
             write_json(details_dir / f"{spec.run_id}.json", res["details"])
+            sp_raw = res.get("details", {}).get("info", {}).get("test_scores_path")
+            if sp_raw:
+                sp = Path(sp_raw)
+                dst_sp = details_dir / f"{spec.run_id}_test_scores.npz"
+                if sp.exists() and sp.resolve() != dst_sp.resolve():
+                    dst_sp.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(sp, dst_sp)
             n_ok += 1
         except KeyboardInterrupt:
             raise
@@ -456,7 +473,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--assume_run_minutes", type=float, default=None, help="duration guess for the first run of a session")
     p.add_argument("--only_group", nargs="*", default=None)
     p.add_argument("--only_methods", nargs="*", default=None,
-                   help="filter plan to specific methods (e.g. tw_nndf oracle naive_bce maturity_mask delay_ipw)")
+                   help="filter plan to specific methods (e.g. tw_nndf oracle naive_bce maturity_mask delay_ipw nnpu fnw fsiw)")
+    p.add_argument("--ablation_keep_nodes", choices=["drop", "keep"], default="keep",
+                   help="RQF-04 ablation: drop immature (age < W) nodes from train graph or keep them")
     p.add_argument("--seeds", type=int, nargs="*", default=None, help="override benchmark.seeds (smoke tests)")
     p.add_argument("--delays", nargs="*", default=None, help="override benchmark.delays (smoke tests)")
     p.add_argument("--limit", type=int, default=None)
@@ -490,7 +509,7 @@ def main(argv: Sequence[str] | None = None, run_fn: Callable[..., dict[str, Any]
         bench["delays"] = args.delays
     elif args.dataset == "elliptic":
         bench["delays"] = list(bench.get("elliptic_delays", ["delay_low", "delay_high"]))
-    plan = build_plan(bench)
+    plan = build_plan(bench, ablation_keep_nodes=args.ablation_keep_nodes)
     if args.only_group:
         plan = [s for s in plan if s.group in args.only_group]
     if args.only_methods:
@@ -534,8 +553,13 @@ def main(argv: Sequence[str] | None = None, run_fn: Callable[..., dict[str, Any]
     if n_seeds_plan < 5:
         print(f"[benchmark] WARNING: only {n_seeds_plan} seed(s) in plan (< 5); 95% CI requires 5 seeds [42..46].")
     missing_dirs = sorted({s.delay for s in plan if not (root / s.delay / "meta.json").exists()})
-    missing_lam = sorted({s.delay for s in plan if s.loss == "delay_ipw" and not s.oracle
-                          and (bench.get("lam_by_delay") or {}).get(s.delay) is None})
+    dipw_est_mature = bool((base_cfg.get("loss", {}).get("delay_ipw") or {}).get("estimate_lambda_from_mature", False))
+    missing_lam = (
+        []
+        if dipw_est_mature
+        else sorted({s.delay for s in plan if s.loss == "delay_ipw" and not s.oracle
+                     and (bench.get("lam_by_delay") or {}).get(s.delay) is None})
+    )
     if args.dry_run:
         if args.est_epoch_minutes:
             epochs = int(base_cfg["train"]["epochs"])

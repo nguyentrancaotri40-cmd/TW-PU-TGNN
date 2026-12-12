@@ -37,7 +37,8 @@ from src.data.dataset import load_phase_datasets, read_meta, seed_labels
 from src.eval import metrics as M
 from src.graph.builder import PNU_CODES, TXN
 from src.losses import (
-    DelayIPWLoss, NaiveBCELoss, build_loss, compute_age_days, lam_from_median_delay,
+    DelayIPWLoss, FNW, FSIW, NaiveBCELoss, build_loss, compute_age_days,
+    estimate_class_prior, estimate_lambda_from_mature_cohort, lam_from_median_delay, nnPU,
 )
 from src.models.classifier import FraudClassifier, entity_vocab_sizes_from_meta
 from src.train.utils import (
@@ -45,7 +46,8 @@ from src.train.utils import (
     set_seed, warmup_factor,
 )
 
-LOSS_NAMES = ("naive_bce", "maturity_mask", "delay_ipw", "tw_nndf")
+LOSS_NAMES = ("naive_bce", "maturity_mask", "delay_ipw", "tw_nndf", "nnpu", "fnw", "fsiw")
+KEEP_NODES_MODES = ("keep", "drop")
 MONITORS = ("pr_auc", "roc_auc", "recall_at_fpr")
 V2_KEYS = ("bce_pos_weight", "u_conf_filter", "u_conf_hi", "u_conf_lo")
 NNDF_KEYS = (
@@ -80,6 +82,7 @@ class TrainConfig:
     use_delayed_val: bool = False        # True: validation uses y_obs (delayed labels) for early stopping
     prior: float | None = None           # tw_nndf: None -> estimated from validation set (or mature train fallback)
     maturity_window_days: float | None = None  # optional override for maturity threshold W (tau)
+    ablation_keep_nodes: str = "keep"    # "keep" (default) | "drop" (drop immature age < W nodes from train graph)
     loss_params: dict[str, Any] = field(default_factory=dict)
     max_train_batches: int | None = None  # debug / profiling only
     save_dir: str | None = None
@@ -89,6 +92,8 @@ class TrainConfig:
             raise ValueError(f"loss must be one of {LOSS_NAMES}.")
         if self.monitor not in MONITORS:
             raise ValueError(f"monitor must be one of {MONITORS}.")
+        if self.ablation_keep_nodes not in KEEP_NODES_MODES:
+            raise ValueError(f"ablation_keep_nodes must be one of {KEEP_NODES_MODES}.")
         if self.epochs < 1 or self.warmup_epochs < 0 or self.warmup_epochs >= self.epochs:
             raise ValueError("need epochs >= 1 and 0 <= warmup_epochs < epochs.")
         if self.nnpu_warmup_epochs < 0:
@@ -122,9 +127,55 @@ class TrainConfig:
             review_cost=float(e.get("review_cost", 0.0)),
             use_delayed_val=bool(t.get("use_delayed_val", False)),
             maturity_window_days=None if mat_w_raw is None else float(mat_w_raw),
+            ablation_keep_nodes=str(t.get("ablation_keep_nodes", "keep")),
         )
         kw.update({k: v for k, v in overrides.items() if v is not None or k in ("prior", "save_dir", "max_train_batches", "lr_nnpu_head", "maturity_window_days")})
         return cls(**kw)
+
+
+def drop_immature_nodes(data: Any, window_days: float) -> dict[str, int]:
+    """Drop immature transaction nodes (``age_days < window_days``) from a training ``HeteroData`` graph."""
+    if window_days <= 0:
+        raise ValueError("window_days must be > 0.")
+    store = data[TXN]
+    label_cut = float(data.label_cut)
+    age = compute_age_days(store.time, label_cut)
+    keep = age >= float(window_days)
+    n_before = int(store.time.numel())
+    n_after = int(keep.sum())
+    if n_after == 0:
+        raise ValueError(f"drop_immature_nodes removed all {n_before} transaction nodes (W={window_days}).")
+    if n_after == n_before:
+        return {"n_before": n_before, "n_after": n_after, "n_dropped": 0}
+
+    old_to_new = torch.full((n_before,), -1, dtype=torch.long)
+    old_to_new[keep] = torch.arange(n_after, dtype=torch.long)
+
+    for key in list(store.keys()):
+        val = store[key]
+        if isinstance(val, torch.Tensor) and val.dim() >= 1 and val.size(0) == n_before:
+            store[key] = val[keep]
+    store.num_nodes = n_after
+
+    for et in list(data.edge_types):
+        src_t, rel, dst_t = et
+        if src_t == TXN and dst_t != TXN:
+            es = data[et]
+            src, dst = es.edge_index[0], es.edge_index[1]
+            edge_keep = keep[src]
+            new_src = old_to_new[src[edge_keep]]
+            new_dst = dst[edge_keep]
+            new_ei = torch.stack([new_src, new_dst], dim=0)
+            es.edge_index = new_ei
+            if "timestamp" in es:
+                es.timestamp = es.timestamp[edge_keep]
+            rev_key = (dst_t, f"rev_{rel}", TXN)
+            if rev_key in data.edge_types:
+                rev_es = data[rev_key]
+                rev_es.edge_index = new_ei.flip(0).contiguous()
+                if "timestamp" in es:
+                    rev_es.timestamp = es.timestamp
+    return {"n_before": n_before, "n_after": n_after, "n_dropped": n_before - n_after}
 
 
 # --------------------------------------------------------------------------- #
@@ -233,14 +284,27 @@ def build_training_loss(
 
     if cfg.loss == "tw_nndf":
         use_age_aware = bool(params.pop("use_age_aware", True))
+        estimate_lam_mature = bool(params.pop("estimate_lambda_from_mature", True))
         lam_raw = params.pop("lam", None)
-        if lam_raw is None:
-            lam_raw = meta.get("config", {}).get("delay", {}).get("lam")
-        lam = (
-            lam_from_median_delay(window / 2.0)
-            if lam_raw is None
-            else float(lam_raw)
-        )
+        if estimate_lam_mature:
+            lam = estimate_lambda_from_mature_cohort(
+                age_all,
+                full.y_obs,
+                window,
+                detection_time=getattr(full, "detection_time", None),
+                time=full.time,
+                in_train_view=eff_view,
+            )
+            lam_source = "mature_cohort_weibull_mle"
+        else:
+            if lam_raw is None:
+                lam_raw = meta.get("config", {}).get("delay", {}).get("lam")
+            lam = (
+                lam_from_median_delay(window / 2.0)
+                if lam_raw is None
+                else float(lam_raw)
+            )
+            lam_source = "config" if lam_raw is not None else "w_half_default"
         # Consume legacy prior-estimation keys cleanly so older configs/tests never fail.
         params.pop("prior_mode", None)
         params.pop("prior_span_days", None)
@@ -283,7 +347,9 @@ def build_training_loss(
             prior_source=source,
             variant=variant,
             use_age_aware=use_age_aware,
+            estimate_lambda_from_mature=estimate_lam_mature,
             lam=lam,
+            lam_source=lam_source,
             prior_pooled=prior,
             prior_unlabeled_raw=prior,
         )
@@ -332,20 +398,82 @@ def build_training_loss(
             warmup_epochs=cfg.nnpu_warmup_epochs,
             use_age_aware=use_age_aware,
             lam=lam,
+            estimate_lambda_from_mature=estimate_lam_mature,
             **v2,
             **params,
         ), info
 
     if cfg.loss == "delay_ipw":
-        lam = params.pop("lam", None)
-        info["lam_defaulted"] = lam is None
-        lam = (
-            lam_from_median_delay(window / 2.0)
-            if lam is None
-            else float(lam)
-        )
+        est_mature = bool(params.pop("estimate_lambda_from_mature", False))
+        lam_raw = params.pop("lam", None)
+        if est_mature:
+            lam = estimate_lambda_from_mature_cohort(
+                age_all,
+                full.y_obs,
+                window,
+                detection_time=getattr(full, "detection_time", None),
+                time=full.time,
+                in_train_view=eff_view,
+            )
+            info["lam_defaulted"] = False
+            info["lam_source"] = "mature_cohort_weibull_mle"
+        else:
+            info["lam_defaulted"] = lam_raw is None
+            lam = (
+                lam_from_median_delay(window / 2.0)
+                if lam_raw is None
+                else float(lam_raw)
+            )
+            info["lam_source"] = "w_half_default" if lam_raw is None else "config"
         info["lam"] = lam
-        return DelayIPWLoss(lam=lam, **params), info
+        info["estimate_lambda_from_mature"] = est_mature
+        return DelayIPWLoss(
+            lam=lam,
+            estimate_lambda_from_mature=est_mature,
+            maturity_window_days=window,
+            **params,
+        ), info
+
+    if cfg.loss == "nnpu":
+        prior_raw = cfg.prior if cfg.prior is not None else params.pop("prior", None)
+        if prior_raw is not None:
+            prior = float(prior_raw)
+            prior_src = "config"
+        elif bool((eff_view & (age_all >= window)).any()):
+            prior = estimate_class_prior(full.y_obs, age_all, window, in_train_view=eff_view)
+            prior_src = "mature_cohort_y_obs"
+        else:
+            prior = 0.05
+            prior_src = "fixed_default"
+        gamma = float(params.pop("gamma", 0.5))
+        beta = float(params.pop("beta", 0.0))
+        info.update(prior=prior, prior_source=prior_src, gamma=gamma, beta=beta)
+        return nnPU(prior=prior, gamma=gamma, beta=beta, **params), info
+
+    if cfg.loss in ("fnw", "fsiw"):
+        est_mature = bool(params.pop("estimate_lambda_from_mature", True))
+        lam_raw = params.pop("lam", None)
+        if est_mature or lam_raw is None:
+            lam = estimate_lambda_from_mature_cohort(
+                age_all,
+                full.y_obs,
+                window,
+                detection_time=getattr(full, "detection_time", None),
+                time=full.time,
+                in_train_view=eff_view,
+            )
+            lam_source = "mature_cohort_weibull_mle"
+        else:
+            lam = float(lam_raw)
+            lam_source = "config"
+        info.update(lam=lam, lam_source=lam_source, estimate_lambda_from_mature=est_mature)
+        cls = FNW if cfg.loss == "fnw" else FSIW
+        return cls(
+            lam=lam,
+            maturity_window_days=window,
+            estimate_lambda_from_mature=est_mature,
+            **params,
+        ), info
 
     return build_loss(cfg.loss, **params), info
 
@@ -758,6 +886,7 @@ def run_one(
     nnpu_warmup_epochs: int | None = None,
     maturity_window_days: float | None = None,
     use_delayed_val: bool | None = None,
+    ablation_keep_nodes: str = "keep",
     device: str = "auto",
     save_dir: str | None = None,
     max_train_batches: int | None = None,
@@ -772,6 +901,7 @@ def run_one(
         lr_nnpu_head=lr_nnpu_head,
         maturity_window_days=maturity_window_days,
         use_delayed_val=use_delayed_val,
+        ablation_keep_nodes=ablation_keep_nodes,
         **({} if nnpu_warmup_epochs is None else {"nnpu_warmup_epochs": nnpu_warmup_epochs}),
         **({} if seed is None else {"seed": seed}),
     )
@@ -785,6 +915,15 @@ def run_one(
                                 expose_train_true_labels=oracle)
     train_ds, val_ds = dsets["train"], dsets["val"]
 
+    drop_stats: dict[str, int] | None = None
+    if tcfg.ablation_keep_nodes == "drop":
+        win = (
+            float(tcfg.maturity_window_days)
+            if tcfg.maturity_window_days is not None
+            else float(meta["config"]["delay"]["maturity_window_days"])
+        )
+        drop_stats = drop_immature_nodes(train_ds.data, win)
+
     model_cfg = dict(cfg["model"])
     if use_temporal is not None:
         model_cfg["use_temporal"] = use_temporal
@@ -792,12 +931,19 @@ def run_one(
     model = FraudClassifier.from_config(model_cfg, in_dim=train_ds.model_in_dim,  # 457, or 461 with LP features
                                         entity_vocab_sizes=entity_vocab_sizes_from_meta(meta), conv_type=backbone)
     loss_fn, info = build_training_loss(tcfg, train_ds, meta, val_ds=val_ds)
+    info["ablation_keep_nodes"] = tcfg.ablation_keep_nodes
+    if drop_stats is not None:
+        info["drop_immature_stats"] = drop_stats
 
     lp_on = train_ds.lp_features is not None
     gru_on = bool(model_cfg.get("use_temporal", True))
     label = "oracle" if oracle else tcfg.loss
     run_id = make_run_id(pdir.name, label, backbone, gru_on, lp_on, tcfg.seed)
-    log(f"[{run_id}] Architecture: GRU={gru_on}, LP={lp_on}")
+    if tcfg.ablation_keep_nodes == "drop":
+        run_id = f"{run_id}_drop"
+    log(f"[{run_id}] Architecture: GRU={gru_on}, LP={lp_on}, keep_nodes={tcfg.ablation_keep_nodes}")
+    if drop_stats is not None:
+        log(f"[{run_id}] Dropped immature train nodes: {drop_stats}")
     log(f"[{run_id}] in_dim={train_ds.model_in_dim} params={model.num_parameters():,} info={info}")
 
     trainer = Trainer(model, loss_fn, train_ds, val_ds, tcfg, log=log)
@@ -816,11 +962,15 @@ def run_one(
         else (Path(cfg.get("paths", {}).get("results_dir", "results")) / "runs" / f"{run_id}_test_scores.npz")
     )
     test = trainer.evaluate_test(test_ds, fit["val_threshold"], save_scores_path=scores_path)
+    info["test_scores_path"] = str(scores_path)
+    log(f"[{run_id}] saved test_scores -> {scores_path}")
     log(f"[{run_id}] epochs_run={fit['epochs_run']} best_epoch={fit['best_epoch']} early_stop_metric={tcfg.monitor}")
 
     row = {
         "run_id": run_id, "delay": pdir.name, "loss": label, "oracle": oracle, "backbone": backbone,
-        "use_temporal": gru_on, "lp_features": lp_on, "seed": tcfg.seed, "in_dim": model.backbone.txn_in[0].in_features,
+        "use_temporal": gru_on, "lp_features": lp_on, "seed": tcfg.seed,
+        "ablation_keep_nodes": tcfg.ablation_keep_nodes,
+        "in_dim": model.backbone.txn_in[0].in_features,
         "n_params": model.num_parameters(), "prereg_status": PREREG_STATUS,
         "best_epoch": fit["best_epoch"], "epochs_run": fit["epochs_run"], "early_stop_metric": tcfg.monitor,
         "val_pr_auc": fit["val"]["pr_auc"], "val_roc_auc": fit["val"]["roc_auc"],
@@ -837,4 +987,7 @@ def run_one(
     return {"row": row, "details": {"info": info, "fit": fit, "test": test, "cfg": asdict(tcfg)}}
 
 
-__all__ = ["TrainConfig", "build_training_loss", "compute_batch_loss", "predict", "Trainer", "run_one"]
+__all__ = [
+    "TrainConfig", "drop_immature_nodes", "build_training_loss",
+    "compute_batch_loss", "predict", "Trainer", "run_one",
+]

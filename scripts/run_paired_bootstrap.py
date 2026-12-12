@@ -29,9 +29,11 @@ CSV_COLUMNS = [
     "naive_mean",
     "twnndf_mean",
     "delta_mean",
+    "effect_size",
     "ci95_low",
     "ci95_high",
     "p_value",
+    "p_holm",
     "n_boot",
 ]
 
@@ -65,10 +67,13 @@ def paired_bootstrap(
     p_le = float(np.mean(diffs <= 0.0))
     p_ge = float(np.mean(diffs >= 0.0))
     p_val = min(1.0, 2.0 * min(p_le, p_ge))
+    sd = float(np.std(diffs, ddof=1)) if diffs.size > 1 else 0.0
+    eff = float(np.mean(diffs) / sd) if sd > 1e-12 else 0.0
     return {
         "naive_mean": base_a,
         "twnndf_mean": base_b,
         "delta_mean": float(np.mean(diffs)),
+        "effect_size": eff,
         "ci95_low": float(ci_lo),
         "ci95_high": float(ci_hi),
         "p_value": p_val,
@@ -138,6 +143,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 **res,
                 "n_boot": args.n_boot,
             })
+
+    # Holm-Bonferroni step-down adjustment across all paired tests (per metric)
+    for metric_name in ("pr_auc", "roc_auc"):
+        idxs = [i for i, r in enumerate(rows) if r["metric"] == metric_name]
+        m = len(idxs)
+        order = sorted(idxs, key=lambda idx: float(rows[idx]["p_value"]))
+        running_max = 0.0
+        for rank, idx in enumerate(order):
+            adj = min(1.0, (m - rank) * float(rows[idx]["p_value"]))
+            running_max = max(running_max, adj)
+            rows[idx]["p_holm"] = running_max
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)

@@ -47,7 +47,7 @@ print("pytest -q PASS 100%!")
 
 # ================================================================================================
 # CELL 1: CLEAN OUTPUT CŨ & CHẠY ORACLE + NAIVE_BCE IEEE-CIS (5 SEEDS, --max_hours 4.0)
-# Yêu cầu: Chạy SAU Cell 0. Lưu vào ieee_oracle_{sage,gat}.csv để Cell 2 đo Headroom & Cell 3A kế thừa.
+# Guardrail: Chạy Oracle trước để Cell 2 đo Headroom & Cell 3A/3B kế thừa qua --seed_results.
 # ================================================================================================
 import subprocess
 
@@ -101,17 +101,20 @@ echo "=== HOÀN TẤT CELL 1 ==="
 
 
 # ================================================================================================
-# CELL 2: ĐO HEADROOM + DECISION GATE + XGBOOST/LIGHTGBM + SWEEP LAMBDA (~35 phút)
-# Yêu cầu: Chạy SAU Cell 1. Fallback an toàn nếu thiếu delay_very_high.
+# CELL 2: HEADROOM + DECISION GATE + XGBOOST/LIGHTGBM + SWEEP LAMBDA + BASELINE NGOÀI + ABLATION
+# Yêu cầu: Chạy SAU Cell 1. Kiểm tra Oracle CSV tồn tại trước khi chạy.
 # ================================================================================================
 import json
 import subprocess
 from pathlib import Path
 
-ORACLE_SAGE_CSV = Path("/kaggle/working/results/ieee_oracle_sage.csv")
-assert ORACLE_SAGE_CSV.exists() and ORACLE_SAGE_CSV.stat().st_size > 0, (
-    f"Không tìm thấy hoặc file trống: {ORACLE_SAGE_CSV}. Hãy chạy Cell 1 trước!"
-)
+for req_csv in [
+    Path("/kaggle/working/results/ieee_oracle_sage.csv"),
+    Path("/kaggle/working/results/ieee_oracle_gat.csv"),
+]:
+    assert req_csv.exists() and req_csv.stat().st_size > 0, (
+        f"Không tìm thấy hoặc file trống: {req_csv}. Hãy chạy Cell 1 trước!"
+    )
 
 subprocess.run(["bash", "-euo", "pipefail", "-c", r"""
 cd /kaggle/working/TW-PU-TGNN
@@ -127,12 +130,24 @@ python scripts/run_headroom.py \
   --metric test_pr_auc \
   --out_json /kaggle/working/baselines/headroom_ieee.json
 
-echo "=== 2B. XGBOOST & LIGHTGBM BASELINE (5 SEEDS, 3 DELAYS) ==="
+echo "=== 2B. XGBOOST & LIGHTGBM TABULAR BASELINES (5 SEEDS, 3 DELAYS) ==="
+rm -f /kaggle/working/baselines/xgboost_results.csv /kaggle/working/baselines/lightgbm_results.csv
 python scripts/run_xgboost.py \
   --processed_root "$IEEE_ROOT" \
   --delays delay_low delay_high delay_very_high \
   --seeds 42 43 44 45 46 \
+  --models xgboost \
   --out /kaggle/working/baselines/xgboost_results.csv
+
+python scripts/run_lightgbm.py \
+  --processed_root "$IEEE_ROOT" \
+  --delays delay_low delay_high delay_very_high \
+  --seeds 42 43 44 45 46 \
+  --scores_dir /kaggle/working/results/runs_scores \
+  --out /kaggle/working/baselines/lightgbm_results.csv
+
+python -c "import pandas as pd; df = pd.read_csv('/kaggle/working/baselines/xgboost_results.csv'); print(f'[xgboost_results.csv] Total: {len(df)}, OK: {len(df)}'); assert len(df) > 0"
+python -c "import pandas as pd; df = pd.read_csv('/kaggle/working/baselines/lightgbm_results.csv'); ok = df[df['status']=='ok']; print(f'[lightgbm_results.csv] Total: {len(df)}, OK: {len(ok)}'); assert len(ok) > 0"
 """], check=True)
 
 gate_path = Path("/kaggle/working/baselines/headroom_ieee.json")
@@ -163,6 +178,7 @@ cd /kaggle/working/TW-PU-TGNN
 IEEE_ROOT="/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data/IEEE-CIS/processed_cap2000"
 
 echo "=== 2C. SWEEP LAMBDA TRÊN VALIDATION (SEED=42) ==="
+rm -f /kaggle/working/baselines/sweep_lambda.csv
 python scripts/run_sweep_lambda.py \
   --config configs/base.yaml \
   --benchmark configs/benchmark.yaml \
@@ -173,12 +189,49 @@ python scripts/run_sweep_lambda.py \
   --lambdas 0.1 0.5 1.0 2.0 5.0 \
   --device cuda:0 \
   --out /kaggle/working/baselines/sweep_lambda.csv
+python -c "import pandas as pd; df = pd.read_csv('/kaggle/working/baselines/sweep_lambda.csv'); print(f'[sweep_lambda.csv] Total: {len(df)}, OK: {len(df)}'); assert len(df) > 0"
+
+echo "=== 2D & 2E. BASELINE PU NGOÀI (GPU 0: nnpu/fnw/fsiw) & ABLATION {drop,keep}x{A1,A3} (GPU 1) ==="
+rm -f /kaggle/working/baselines/external_pu_results.csv /kaggle/working/baselines/ablation_keep_drop.csv
+
+CUDA_VISIBLE_DEVICES=0 python scripts/run_benchmark.py \
+  --config configs/base.yaml \
+  --dataset ieee \
+  --processed_root "$IEEE_ROOT" \
+  --only_group baseline_external \
+  --only_methods nnpu fnw fsiw \
+  --delays delay_low delay_high delay_very_high \
+  --seeds 42 43 44 45 46 \
+  --results /kaggle/working/baselines/external_pu_results.csv \
+  --details_dir /kaggle/working/results/runs_external_pu \
+  --device cuda:0 \
+  --max_hours 4.0 &
+PID_EXT=$!
+
+CUDA_VISIBLE_DEVICES=1 python scripts/run_ablation_keep_drop.py \
+  --config configs/base.yaml \
+  --dataset ieee \
+  --processed_root "$IEEE_ROOT" \
+  --delays delay_low delay_high delay_very_high \
+  --seeds 42 43 44 45 46 \
+  --backbone sage \
+  --device cuda:0 \
+  --max_hours 4.0 \
+  --out /kaggle/working/baselines/ablation_keep_drop.csv \
+  --details_dir /kaggle/working/results/runs_ablation_kd &
+PID_ABL=$!
+
+wait "$PID_EXT" "$PID_ABL"
+
+for f in /kaggle/working/baselines/external_pu_results.csv /kaggle/working/baselines/ablation_keep_drop.csv; do
+  python -c "import pandas as pd; df = pd.read_csv('$f'); ok = df[df['status']=='ok']; print(f'[$f] Total: {len(df)}, OK: {len(ok)}'); assert len(ok) > 0, 'No OK runs!'"
+done
 echo "=== HOÀN TẤT CELL 2 ==="
 """], check=True)
 
 
 # ================================================================================================
-# CELL 3A: IEEE-CIS BATCH 1 — DELAY_LOW & DELAY_HIGH (SEEDS 42..46, --max_hours 4.5)
+# CELL 3A: IEEE-CIS BATCH 1 — DELAY_LOW & DELAY_HIGH (SEEDS 42..46, --max_hours 10.5)
 # Guardrail: rm -f CSV cũ của Batch 1, tự động kế thừa naive_bce + oracle từ Cell 1 qua --seed_results.
 # ================================================================================================
 import subprocess
@@ -188,12 +241,14 @@ cd /kaggle/working/TW-PU-TGNN
 
 IEEE_ROOT="/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data/IEEE-CIS/processed_cap2000"
 [[ -d "$IEEE_ROOT" ]] || { echo "ERROR: Missing $IEEE_ROOT" >&2; exit 1; }
+[[ -s /kaggle/working/results/ieee_oracle_sage.csv ]] || { echo "ERROR: Missing ieee_oracle_sage.csv (chạy Cell 1 trước!)" >&2; exit 1; }
+[[ -s /kaggle/working/results/ieee_oracle_gat.csv ]] || { echo "ERROR: Missing ieee_oracle_gat.csv (chạy Cell 1 trước!)" >&2; exit 1; }
 mkdir -p /kaggle/working/results
 
-# Xóa CSV cũ của phiên trước (nếu có) để tránh lỗi config hash; giữ lại ieee_oracle_*.csv của Cell 1
-rm -f /kaggle/working/results/ieee_benchmark_results_sage.csv /kaggle/working/results/ieee_benchmark_results_gat.csv
+# Guardrail: xóa CSV cũ của Batch 1 để không ghi đè/trộn hash; giữ lại ieee_oracle_*.csv của Cell 1
+rm -f /kaggle/working/results/ieee_batch1_sage.csv /kaggle/working/results/ieee_batch1_gat.csv
 
-echo "=== CELL 3A: IEEE-CIS (delay_low, delay_high | seeds 42..46 | GPU 0=SAGE, GPU 1=GAT) ==="
+echo "=== CELL 3A: IEEE-CIS BATCH 1 (delay_low, delay_high | seeds 42..46 | GPU 0=SAGE, GPU 1=GAT) ==="
 CUDA_VISIBLE_DEVICES=0 python scripts/run_benchmark.py \
   --config configs/base.yaml \
   --dataset ieee \
@@ -202,11 +257,11 @@ CUDA_VISIBLE_DEVICES=0 python scripts/run_benchmark.py \
   --delays delay_low delay_high \
   --seeds 42 43 44 45 46 \
   --seed_results /kaggle/working/results/ieee_oracle_sage.csv \
-  --results /kaggle/working/results/ieee_benchmark_results_sage.csv \
+  --results /kaggle/working/results/ieee_batch1_sage.csv \
   --details_dir /kaggle/working/results/runs_ieee_sage \
   --device cuda:0 \
   --allow_config_change \
-  --max_hours 4.5 &
+  --max_hours 10.5 &
 PID_S=$!
 
 CUDA_VISIBLE_DEVICES=1 python scripts/run_benchmark.py \
@@ -217,16 +272,16 @@ CUDA_VISIBLE_DEVICES=1 python scripts/run_benchmark.py \
   --delays delay_low delay_high \
   --seeds 42 43 44 45 46 \
   --seed_results /kaggle/working/results/ieee_oracle_gat.csv \
-  --results /kaggle/working/results/ieee_benchmark_results_gat.csv \
+  --results /kaggle/working/results/ieee_batch1_gat.csv \
   --details_dir /kaggle/working/results/runs_ieee_gat \
   --device cuda:0 \
   --allow_config_change \
-  --max_hours 4.5 &
+  --max_hours 10.5 &
 PID_G=$!
 
 wait "$PID_S" "$PID_G"
 
-for f in /kaggle/working/results/ieee_benchmark_results_sage.csv /kaggle/working/results/ieee_benchmark_results_gat.csv; do
+for f in /kaggle/working/results/ieee_batch1_sage.csv /kaggle/working/results/ieee_batch1_gat.csv; do
   python -c "import pandas as pd; df = pd.read_csv('$f'); ok = df[df['status']=='ok']; print(f'[$f] Total: {len(df)}, OK: {len(ok)}, Delays: {sorted(ok[\"delay\"].unique().tolist())}'); assert len(ok) > 0, 'No OK runs!'"
 done
 echo "=== HOÀN TẤT CELL 3A ==="
@@ -234,8 +289,8 @@ echo "=== HOÀN TẤT CELL 3A ==="
 
 
 # ================================================================================================
-# CELL 3B: IEEE-CIS BATCH 2 — DELAY_VERY_HIGH (SEEDS 42..46, --max_hours 4.0)
-# Yêu cầu: Chạy SAU Cell 3A (hoặc độc lập: nếu chưa có CSV sẽ seed từ Cell 1).
+# CELL 3B: IEEE-CIS BATCH 2 — DELAY_VERY_HIGH (SEEDS 42..46, --max_hours 10.5)
+# Guardrail: Ghi file riêng ieee_batch2_*.csv và rm -f trước khi chạy để không ghi đè Batch 1.
 # ================================================================================================
 import subprocess
 
@@ -244,9 +299,13 @@ cd /kaggle/working/TW-PU-TGNN
 
 IEEE_ROOT="/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data/IEEE-CIS/processed_cap2000"
 [[ -d "$IEEE_ROOT" ]] || { echo "ERROR: Missing $IEEE_ROOT" >&2; exit 1; }
+[[ -s /kaggle/working/results/ieee_oracle_sage.csv ]] || { echo "ERROR: Missing ieee_oracle_sage.csv (chạy Cell 1 trước!)" >&2; exit 1; }
+[[ -s /kaggle/working/results/ieee_oracle_gat.csv ]] || { echo "ERROR: Missing ieee_oracle_gat.csv (chạy Cell 1 trước!)" >&2; exit 1; }
 mkdir -p /kaggle/working/results
 
-echo "=== CELL 3B: IEEE-CIS (delay_very_high | seeds 42..46 | GPU 0=SAGE, GPU 1=GAT) ==="
+rm -f /kaggle/working/results/ieee_batch2_sage.csv /kaggle/working/results/ieee_batch2_gat.csv
+
+echo "=== CELL 3B: IEEE-CIS BATCH 2 (delay_very_high | seeds 42..46 | GPU 0=SAGE, GPU 1=GAT) ==="
 CUDA_VISIBLE_DEVICES=0 python scripts/run_benchmark.py \
   --config configs/base.yaml \
   --dataset ieee \
@@ -255,11 +314,11 @@ CUDA_VISIBLE_DEVICES=0 python scripts/run_benchmark.py \
   --delays delay_very_high \
   --seeds 42 43 44 45 46 \
   --seed_results /kaggle/working/results/ieee_oracle_sage.csv \
-  --results /kaggle/working/results/ieee_benchmark_results_sage.csv \
+  --results /kaggle/working/results/ieee_batch2_sage.csv \
   --details_dir /kaggle/working/results/runs_ieee_sage \
   --device cuda:0 \
   --allow_config_change \
-  --max_hours 4.0 &
+  --max_hours 10.5 &
 PID_S=$!
 
 CUDA_VISIBLE_DEVICES=1 python scripts/run_benchmark.py \
@@ -270,16 +329,16 @@ CUDA_VISIBLE_DEVICES=1 python scripts/run_benchmark.py \
   --delays delay_very_high \
   --seeds 42 43 44 45 46 \
   --seed_results /kaggle/working/results/ieee_oracle_gat.csv \
-  --results /kaggle/working/results/ieee_benchmark_results_gat.csv \
+  --results /kaggle/working/results/ieee_batch2_gat.csv \
   --details_dir /kaggle/working/results/runs_ieee_gat \
   --device cuda:0 \
   --allow_config_change \
-  --max_hours 4.0 &
+  --max_hours 10.5 &
 PID_G=$!
 
 wait "$PID_S" "$PID_G"
 
-for f in /kaggle/working/results/ieee_benchmark_results_sage.csv /kaggle/working/results/ieee_benchmark_results_gat.csv; do
+for f in /kaggle/working/results/ieee_batch2_sage.csv /kaggle/working/results/ieee_batch2_gat.csv; do
   python -c "import pandas as pd; df = pd.read_csv('$f'); ok = df[df['status']=='ok']; print(f'[$f] Total: {len(df)}, OK: {len(ok)}, Delays: {sorted(ok[\"delay\"].unique().tolist())}'); assert len(ok) > 0, 'No OK runs!'"
 done
 echo "=== HOÀN TẤT CELL 3B ==="
@@ -287,7 +346,7 @@ echo "=== HOÀN TẤT CELL 3B ==="
 
 
 # ================================================================================================
-# CELL 3C (TÙY CHỌN KHI DECISION GATE YÊU CẦU 10 SEEDS): IEEE-CIS SEEDS 47..51 (--max_hours 4.5)
+# CELL 3C (MỞ RỘNG 10 SEEDS KHI DECISION GATE YÊU CẦU): IEEE-CIS SEEDS 47..51 (--max_hours 10.5)
 # ================================================================================================
 import subprocess
 
@@ -298,18 +357,21 @@ IEEE_ROOT="/kaggle/input/datasets/nguyntrncaotr/tw-pu-tgnn-data/IEEE-CIS/process
 [[ -d "$IEEE_ROOT" ]] || { echo "ERROR: Missing $IEEE_ROOT" >&2; exit 1; }
 mkdir -p /kaggle/working/results
 
-echo "=== CELL 3C: IEEE-CIS EXTRA SEEDS 47..51 (GPU 0=SAGE, GPU 1=GAT) ==="
+rm -f /kaggle/working/results/ieee_extra_seeds_sage.csv /kaggle/working/results/ieee_extra_seeds_gat.csv
+
+echo "=== CELL 3C: IEEE-CIS EXTRA SEEDS 47..51 (GPU 0=SAGE, GPU 1=GAT, --max_hours 10.5) ==="
 CUDA_VISIBLE_DEVICES=0 python scripts/run_benchmark.py \
   --config configs/base.yaml \
   --dataset ieee \
   --processed_root "$IEEE_ROOT" \
   --only_group main_sage oracle_sage \
+  --delays delay_low delay_high delay_very_high \
   --seeds 47 48 49 50 51 \
-  --results /kaggle/working/results/ieee_benchmark_results_sage.csv \
+  --results /kaggle/working/results/ieee_extra_seeds_sage.csv \
   --details_dir /kaggle/working/results/runs_ieee_sage \
   --device cuda:0 \
   --allow_config_change \
-  --max_hours 4.5 &
+  --max_hours 10.5 &
 PID_S=$!
 
 CUDA_VISIBLE_DEVICES=1 python scripts/run_benchmark.py \
@@ -317,17 +379,18 @@ CUDA_VISIBLE_DEVICES=1 python scripts/run_benchmark.py \
   --dataset ieee \
   --processed_root "$IEEE_ROOT" \
   --only_group main_gat oracle_gat \
+  --delays delay_low delay_high delay_very_high \
   --seeds 47 48 49 50 51 \
-  --results /kaggle/working/results/ieee_benchmark_results_gat.csv \
+  --results /kaggle/working/results/ieee_extra_seeds_gat.csv \
   --details_dir /kaggle/working/results/runs_ieee_gat \
   --device cuda:0 \
   --allow_config_change \
-  --max_hours 4.5 &
+  --max_hours 10.5 &
 PID_G=$!
 
 wait "$PID_S" "$PID_G"
 
-for f in /kaggle/working/results/ieee_benchmark_results_sage.csv /kaggle/working/results/ieee_benchmark_results_gat.csv; do
+for f in /kaggle/working/results/ieee_extra_seeds_sage.csv /kaggle/working/results/ieee_extra_seeds_gat.csv; do
   python -c "import pandas as pd; df = pd.read_csv('$f'); ok = df[df['status']=='ok']; print(f'[$f] Total: {len(df)}, OK: {len(ok)}, Seeds: {sorted(ok[\"seed\"].unique().tolist())}'); assert len(ok) > 0, 'No OK runs!'"
 done
 echo "=== HOÀN TẤT CELL 3C ==="
@@ -336,7 +399,7 @@ echo "=== HOÀN TẤT CELL 3C ==="
 
 # ================================================================================================
 # CELL 4: ELLIPTIC BENCHMARK (5 SEEDS, 2 DELAYS, --max_hours 2.0)
-# Độc lập với Cell 3A/3B; xóa CSV Elliptic cũ trước khi chạy để đảm bảo sạch 100%.
+# Guardrail: rm -f CSV Elliptic cũ trước khi chạy để đảm bảo sạch 100%.
 # ================================================================================================
 import subprocess
 
@@ -386,8 +449,8 @@ echo "=== HOÀN TẤT CELL 4 ==="
 
 
 # ================================================================================================
-# CELL 5: COPY TEST_SCORES.NPZ, PAIRED BOOTSTRAP, XUẤT BÁO CÁO & ĐÓNG GÓI /kaggle/working/results_final.zip
-# Yêu cầu: Chạy CUỐI CÙNG sau khi đã có kết quả của Cell 2, Cell 3A, Cell 3B và Cell 4.
+# CELL 5: MERGE CSV, COPY TEST_SCORES.NPZ, PAIRED BOOTSTRAP, XUẤT BÁO CÁO & ZIP
+# Yêu cầu: Chạy CUỐI CÙNG sau khi hoàn tất Cell 0 -> 1 -> 2 -> 3A -> 3B -> (3C) -> 4.
 # ================================================================================================
 import subprocess
 
@@ -395,12 +458,34 @@ subprocess.run(["bash", "-euo", "pipefail", "-c", r"""
 cd /kaggle/working/TW-PU-TGNN
 
 for req in \
-  /kaggle/working/results/ieee_benchmark_results_sage.csv \
-  /kaggle/working/results/ieee_benchmark_results_gat.csv \
+  /kaggle/working/results/ieee_batch1_sage.csv \
+  /kaggle/working/results/ieee_batch1_gat.csv \
+  /kaggle/working/results/ieee_batch2_sage.csv \
+  /kaggle/working/results/ieee_batch2_gat.csv \
   /kaggle/working/results/elliptic_benchmark_results_sage.csv \
   /kaggle/working/results/elliptic_benchmark_results_gat.csv; do
   [[ -s "$req" ]] || { echo "ERROR: Missing or empty $req" >&2; exit 1; }
 done
+
+# Gộp Batch 1 + Batch 2 (+ Extra Seeds 3C nếu có) thành file tổng hợp theo backbone
+python -c "
+import pandas as pd
+from pathlib import Path
+for bb in ('sage', 'gat'):
+    parts = [
+        Path(f'/kaggle/working/results/ieee_batch1_{bb}.csv'),
+        Path(f'/kaggle/working/results/ieee_batch2_{bb}.csv'),
+    ]
+    extra = Path(f'/kaggle/working/results/ieee_extra_seeds_{bb}.csv')
+    if extra.exists() and extra.stat().st_size > 0:
+        parts.append(extra)
+    df = pd.concat([pd.read_csv(p) for p in parts], ignore_index=True)
+    df = df.drop_duplicates(subset=['run_id'], keep='last')
+    out = Path(f'/kaggle/working/results/ieee_benchmark_results_{bb}.csv')
+    df.to_csv(out, index=False)
+    ok = df[df['status'] == 'ok']
+    print(f'[{out}] Merged total={len(df)}, ok={len(ok)}, delays={sorted(ok[\"delay\"].unique().tolist())}, seeds={sorted(ok[\"seed\"].unique().tolist())}')
+"
 
 if [[ -d /kaggle/working/baselines ]]; then
   cp -f /kaggle/working/baselines/* /kaggle/working/results/ || true
@@ -408,9 +493,19 @@ fi
 
 # Thu gom toàn bộ *_test_scores.npz vào /kaggle/working/results/runs_scores/ để không sót khi zip
 mkdir -p /kaggle/working/results/runs_scores
-if [[ -d /kaggle/working/TW-PU-TGNN/results/runs ]]; then
-  cp -f /kaggle/working/TW-PU-TGNN/results/runs/*_test_scores.npz /kaggle/working/results/runs_scores/ 2>/dev/null || true
-fi
+for d in \
+  /kaggle/working/TW-PU-TGNN/results/runs \
+  /kaggle/working/results/runs_ieee_sage \
+  /kaggle/working/results/runs_ieee_gat \
+  /kaggle/working/results/runs_elliptic_sage \
+  /kaggle/working/results/runs_elliptic_gat \
+  /kaggle/working/results/runs_external_pu \
+  /kaggle/working/results/runs_ablation_kd; do
+  if [[ -d "$d" ]]; then
+    cp -f "$d"/*_test_scores.npz /kaggle/working/results/runs_scores/ 2>/dev/null || true
+  fi
+done
+echo "Total test_scores.npz collected: $(ls -1 /kaggle/working/results/runs_scores/*_test_scores.npz 2>/dev/null | wc -l)"
 
 echo "=== 5A. PAIRED BOOTSTRAP (TW-NNDF VS NAIVE BCE) ==="
 python scripts/run_paired_bootstrap.py \
@@ -418,6 +513,7 @@ python scripts/run_paired_bootstrap.py \
   --n_boot 2000 \
   --seed 42 \
   --out /kaggle/working/results/paired_bootstrap_report.csv
+python -c "import pandas as pd; df = pd.read_csv('/kaggle/working/results/paired_bootstrap_report.csv'); print(f'[paired_bootstrap_report.csv] Rows: {len(df)}')"
 
 echo "=== 5B. XUẤT BÁO CÁO IEEE-CIS & ELLIPTIC ==="
 python scripts/make_report.py \

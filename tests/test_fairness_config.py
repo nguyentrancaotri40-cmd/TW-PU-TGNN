@@ -40,3 +40,16 @@ def test_early_stopper_checkpoints_from_epoch_one() -> None:
     assert stopper.update(0.45, epoch=2) is False
     assert stopper.best_epoch == 1
     assert stopper.bad_epochs == 1
+
+
+def test_base_config_estimates_lambda_from_mature() -> None:
+    cfg = load_config(REPO_ROOT / "configs" / "base.yaml")
+    assert cfg["loss"]["tw_nndf"]["estimate_lambda_from_mature"] is True
+    assert cfg["loss"]["delay_ipw"]["estimate_lambda_from_mature"] is True
+
+
+def test_ablation_keep_nodes_validation() -> None:
+    assert TrainConfig().ablation_keep_nodes == "keep"
+    assert TrainConfig(ablation_keep_nodes="drop").ablation_keep_nodes == "drop"
+    with pytest.raises(ValueError, match="ablation_keep_nodes"):
+        TrainConfig(ablation_keep_nodes="invalid")

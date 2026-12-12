@@ -15,7 +15,7 @@ benchmark:
   # A Kaggle GPU session lasts at most ~12 h, so stay below it and re-run the same command to resume.
   # Group order below = priority: the 120 method runs first, the 30 oracle runs last.
   max_hours: 11.0
-  lam_by_delay:                 # ln2 / median of the truncated Weibull at the reference amount
+  lam_by_delay:                 # Legacy fallback ONLY (ignored when estimate_lambda_from_mature=true)
     delay_low: 0.324            # median ~2.14 d  (scale 3,  shape 1.3, cap 7)
     delay_high: 0.080           # median ~8.68 d  (scale 12, shape 1.3, cap 30)
     delay_very_high: 0.040      # median ~17.27 d (scale 27, shape 1.3, cap 45)
@@ -42,6 +42,12 @@ benchmark:
       enabled: true
       backbone: gat
       oracle: true
+      lp: true
+      use_temporal: true
+    baseline_external:          # RQF-03: External PU / delayed-feedback baselines (45 runs on SAGE)
+      enabled: true
+      backbone: sage
+      losses: [nnpu, fnw, fsiw]
       lp: true
       use_temporal: true
     lp_naive:

@@ -104,8 +104,10 @@ eval:
   review_cost: 0.0       # EFL = missed fraud amount + review_cost * #FP. 0 = no explicit FP cost (KHÔNG CHẮC)
 
 loss:
-  name: naive_bce        # naive_bce | maturity_mask | delay_ipw | tw_nndf
-  delay_ipw: {lam: 0.23} # overridden per delay by benchmark.lam_by_delay
+  name: naive_bce        # naive_bce | maturity_mask | delay_ipw | tw_nndf | nnpu | fnw | fsiw
+  delay_ipw:
+    lam: 0.23            # ignored when estimate_lambda_from_mature is true
+    estimate_lambda_from_mature: true
   maturity_mask:
     amount_aware: false          # C12 locked: main matrix = plain Maturity-Masked BCE (true only in the ablation)
     amount_quantile: 0.95
@@ -113,6 +115,7 @@ loss:
   tw_nndf:
     variant: hybrid              # Maturity-Masked BCE + AgeAwarePU (pu_only = ablation)
     use_age_aware: true
+    estimate_lambda_from_mature: true
     unlabeled_statuses: [U]
     lambda_pu: 0.3               # locked V1.5 (design choice, KHÔNG CHẮC)
     amount_weighted: true        # cost-sensitive AgeAwarePU (TransactionAmt) -- applies to the PU term only
